@@ -546,6 +546,36 @@ func (h *Handler) Logout(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// RevokeOtherSessions invalidates all PostgreSQL sessions for the current Member except the active one.
+func (h *Handler) RevokeOtherSessions(w http.ResponseWriter, r *http.Request) {
+	member, ok := h.RequireAuthenticated(w, r)
+	if !ok {
+		return
+	}
+
+	cookie, err := r.Cookie(SessionCookieName)
+	if err != nil || cookie.Value == "" {
+		writeJSONError(w, http.StatusUnauthorized, "authentication required")
+		return
+	}
+
+	tag, err := h.pool.Exec(r.Context(), `
+		DELETE FROM sessions
+		WHERE member_id = $1 AND token_hash <> $2
+	`, member.ID, hashToken(cookie.Value))
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "failed to revoke other sessions")
+		return
+	}
+
+	revoked := tag.RowsAffected()
+	h.recordSecurityAudit(r.Context(), &member, member.Username, "auth.sessions_revoked_others", "member", member.ID, member.Username, map[string]any{
+		"revoked_count": revoked,
+	})
+
+	writeJSON(w, http.StatusOK, map[string]any{"revoked_count": revoked})
+}
+
 func (h *Handler) recordSecurityAudit(ctx context.Context, actor *Member, actorUsername, action, targetType, targetID, targetLabel string, meta map[string]any) {
 	if h.audit == nil {
 		return

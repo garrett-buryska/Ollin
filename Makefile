@@ -13,7 +13,7 @@ build-go:
 build: build-web build-go
 
 test-go: build-web
-	go test ./...
+	go test -p 1 ./...
 
 test-web:
 	cd web && npm test

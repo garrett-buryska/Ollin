@@ -411,4 +411,46 @@ describe("Ollin Auth & Home Shell", () => {
       expect(screen.queryByText("MacBook Touch ID")).not.toBeInTheDocument();
     });
   });
+
+  it("revokes other active sessions from Security Settings", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ member: { id: "m-1", username: "admin", role: "admin" } }), { status: 200 }),
+      )
+      .mockResolvedValueOnce(new Response(JSON.stringify({ passkeys: [] }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ revoked_count: 2 }), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const user = userEvent.setup();
+    render(<App />);
+
+    expect(await screen.findByText(/welcome, admin/i)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /security settings/i }));
+    await user.click(await screen.findByRole("button", { name: /sign out other sessions/i }));
+
+    expect(await screen.findByText(/signed out 2 other sessions\./i)).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/auth/sessions/revoke-others",
+      expect.objectContaining({ method: "POST", credentials: "same-origin" }),
+    );
+  });
+
+  it("opens InviteOnboarding when entering a manual invite code on the sign-in screen", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ error: "unauthenticated" }), { status: 401 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ valid: true }), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.click(await screen.findByRole("button", { name: /have an invite code\?/i }));
+    await user.type(screen.getByLabelText(/invite code or link/i), "abc-123");
+    await user.click(screen.getByRole("button", { name: /^continue$/i }));
+
+    expect(await screen.findByRole("heading", { name: /join household/i })).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledWith("/api/invites/abc-123", expect.objectContaining({ credentials: "same-origin" }));
+  });
 });

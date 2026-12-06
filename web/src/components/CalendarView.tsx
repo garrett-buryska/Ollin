@@ -8,6 +8,8 @@ export interface CalendarEvent {
   id: string;
   owner_id: string;
   owner_name?: string;
+  last_edited_by?: string;
+  last_edited_by_name?: string;
   title: string;
   description: string;
   start_at: string;
@@ -829,6 +831,14 @@ export function CalendarView({ currentMember, onBack, initialDate }: CalendarVie
                   <option value="yearly">Yearly</option>
                 </select>
               </div>
+
+              {editingEvent &&
+                editingEvent.visibility !== "private" &&
+                editingEvent.last_edited_by_name && (
+                  <p className="text-xs text-stone-500">
+                    Last edited by {editingEvent.last_edited_by_name}
+                  </p>
+                )}
 
               {error && (
                 <p role="alert" className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">

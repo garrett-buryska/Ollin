@@ -7,6 +7,8 @@ export interface Note {
   id: string;
   owner_id: string;
   owner_username?: string;
+  last_edited_by?: string;
+  last_edited_by_username?: string;
   title: string;
   body: string;
   visibility: NoteVisibility;
@@ -134,8 +136,9 @@ export function NotesView({ currentMemberId, currentMemberRole, onBack }: NotesV
     !currentMemberId || isCreating || !selectedNote || selectedNote.owner_id === currentMemberId;
   const isAdmin = currentMemberRole === "admin";
   const canEdit = isCreating || isOwner || selectedNote?.visibility === "household_edit";
-  const canChangeVisibility = isCreating || isOwner || isAdmin;
-  const canDelete = !isCreating && !!selectedNote && (isOwner || isAdmin);
+  const canAdminManage = isAdmin && selectedNote?.visibility === "household_edit";
+  const canChangeVisibility = isCreating || isOwner || canAdminManage;
+  const canDelete = !isCreating && !!selectedNote && (isOwner || canAdminManage);
 
   const availableTags = useMemo(() => {
     const set = new Set<string>(knownTags);
@@ -514,6 +517,14 @@ export function NotesView({ currentMemberId, currentMemberRole, onBack }: NotesV
                   {VISIBILITY_LABELS[visibility]}
                 </span>
               )}
+
+              {selectedNote &&
+                selectedNote.visibility !== "private" &&
+                selectedNote.last_edited_by_username && (
+                  <span className="shrink-0 text-xs text-stone-500">
+                    Last edited by {selectedNote.last_edited_by_username}
+                  </span>
+                )}
 
               {!canEdit && (
                 <span className="shrink-0 rounded-full bg-amber-100 px-2.5 py-1 text-xs font-medium text-amber-800">

@@ -34,15 +34,17 @@ func parseVisibility(raw string) (Visibility, bool) {
 
 // Note represents a Member's Markdown note stored in PostgreSQL.
 type Note struct {
-	ID            string     `json:"id"`
-	OwnerID       string     `json:"owner_id"`
-	OwnerUsername string     `json:"owner_username"`
-	Title         string     `json:"title"`
-	Body          string     `json:"body"`
-	Visibility    Visibility `json:"visibility"`
-	Tags          []string   `json:"tags"`
-	CreatedAt     time.Time  `json:"created_at"`
-	UpdatedAt     time.Time  `json:"updated_at"`
+	ID                   string     `json:"id"`
+	OwnerID              string     `json:"owner_id"`
+	OwnerUsername        string     `json:"owner_username"`
+	LastEditedBy         string     `json:"last_edited_by,omitempty"`
+	LastEditedByUsername string     `json:"last_edited_by_username,omitempty"`
+	Title                string     `json:"title"`
+	Body                 string     `json:"body"`
+	Visibility           Visibility `json:"visibility"`
+	Tags                 []string   `json:"tags"`
+	CreatedAt            time.Time  `json:"created_at"`
+	UpdatedAt            time.Time  `json:"updated_at"`
 }
 
 // Handler serves HTTP endpoints for Notes.
@@ -80,7 +82,7 @@ func decodeNoteInput(w http.ResponseWriter, r *http.Request) (noteInput, bool) {
 }
 
 const noteSelectColumns = `
-	n.id::text, n.owner_id::text, m.username, n.title, n.body, n.visibility, n.tags, n.created_at, n.updated_at
+	n.id::text, n.owner_id::text, m.username, COALESCE(n.last_edited_by::text, ''), COALESCE(le.username, ''), n.title, n.body, n.visibility, n.tags, n.created_at, n.updated_at
 `
 
 func scanNote(row pgx.Row) (Note, error) {
@@ -89,6 +91,8 @@ func scanNote(row pgx.Row) (Note, error) {
 		&n.ID,
 		&n.OwnerID,
 		&n.OwnerUsername,
+		&n.LastEditedBy,
+		&n.LastEditedByUsername,
 		&n.Title,
 		&n.Body,
 		&n.Visibility,
@@ -107,6 +111,7 @@ func (h *Handler) fetchNoteByID(ctx context.Context, id string) (Note, error) {
 		SELECT `+noteSelectColumns+`
 		FROM notes n
 		JOIN members m ON m.id = n.owner_id
+		LEFT JOIN members le ON le.id = n.last_edited_by
 		WHERE n.id::text = $1
 	`, id))
 }
@@ -155,6 +160,7 @@ func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 		SELECT `+noteSelectColumns+`
 		FROM notes n
 		JOIN members m ON m.id = n.owner_id
+		LEFT JOIN members le ON le.id = n.last_edited_by
 		WHERE (n.owner_id = $1 OR n.visibility IN ('household_view', 'household_edit'))
 		  AND ($2 = '' OR $2 = ANY(n.tags))
 		  AND ($3 = '' OR n.search_vector @@ websearch_to_tsquery('english', $3))
@@ -212,8 +218,8 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 
 	var id string
 	err := h.pool.QueryRow(r.Context(), `
-		INSERT INTO notes (owner_id, title, body, visibility, tags)
-		VALUES ($1, $2, $3, $4, $5)
+		INSERT INTO notes (owner_id, last_edited_by, title, body, visibility, tags)
+		VALUES ($1, $1, $2, $3, $4, $5)
 		RETURNING id::text
 	`, member.ID, input.Title, input.Body, string(vis), tags).Scan(&id)
 	if err != nil {
@@ -246,6 +252,7 @@ func (h *Handler) Get(w http.ResponseWriter, r *http.Request) {
 		SELECT `+noteSelectColumns+`
 		FROM notes n
 		JOIN members m ON m.id = n.owner_id
+		LEFT JOIN members le ON le.id = n.last_edited_by
 		WHERE n.id::text = $1
 		  AND (n.owner_id = $2 OR n.visibility IN ('household_view', 'household_edit'))
 	`, r.PathValue("id"), member.ID))
@@ -290,7 +297,7 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 			writeJSONError(w, http.StatusBadRequest, "invalid visibility")
 			return
 		}
-		if parsed != existing.Visibility && existing.OwnerID != member.ID && member.Role != auth.RoleAdmin {
+		if parsed != existing.Visibility && !canManageVisibilityOrDelete(existing, member) {
 			writeJSONError(w, http.StatusForbidden, "only the owner or an admin can change visibility")
 			return
 		}
@@ -304,9 +311,9 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 
 	_, err := h.pool.Exec(r.Context(), `
 		UPDATE notes
-		SET title = $1, body = $2, visibility = $3, tags = $4, updated_at = now()
-		WHERE id::text = $5
-	`, input.Title, input.Body, string(nextVis), nextTags, existing.ID)
+		SET title = $1, body = $2, visibility = $3, tags = $4, last_edited_by = $5, updated_at = now()
+		WHERE id::text = $6
+	`, input.Title, input.Body, string(nextVis), nextTags, member.ID, existing.ID)
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "failed to update note")
 		return
@@ -326,7 +333,14 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"note": updated})
 }
 
-// ChangeVisibility updates a Note's visibility (allowed only for the owner or an Admin).
+func canManageVisibilityOrDelete(n Note, member auth.Member) bool {
+	if n.OwnerID == member.ID {
+		return true
+	}
+	return n.Visibility == VisibilityHouseholdEdit && member.Role == auth.RoleAdmin
+}
+
+// ChangeVisibility updates a Note's visibility (allowed only for the owner, or an Admin on household_edit).
 func (h *Handler) ChangeVisibility(w http.ResponseWriter, r *http.Request) {
 	member, ok := h.auth.RequireAuthenticated(w, r)
 	if !ok {
@@ -351,16 +365,16 @@ func (h *Handler) ChangeVisibility(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if existing.OwnerID != member.ID && member.Role != auth.RoleAdmin {
+	if !canManageVisibilityOrDelete(existing, member) {
 		writeJSONError(w, http.StatusForbidden, "only the owner or an admin can change visibility")
 		return
 	}
 
 	if _, err := h.pool.Exec(r.Context(), `
 		UPDATE notes
-		SET visibility = $1, updated_at = now()
-		WHERE id::text = $2
-	`, string(vis), existing.ID); err != nil {
+		SET visibility = $1, last_edited_by = $2, updated_at = now()
+		WHERE id::text = $3
+	`, string(vis), member.ID, existing.ID); err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "failed to update visibility")
 		return
 	}
@@ -391,7 +405,7 @@ func (h *Handler) Delete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if existing.OwnerID != member.ID && member.Role != auth.RoleAdmin {
+	if !canManageVisibilityOrDelete(existing, member) {
 		writeJSONError(w, http.StatusForbidden, "only the owner or an admin can delete this note")
 		return
 	}

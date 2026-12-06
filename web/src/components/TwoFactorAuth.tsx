@@ -1,5 +1,5 @@
 import { FormEvent, useEffect, useState } from "react";
-import { requestJSON } from "../lib/webauthn";
+import { registerPasskey, requestJSON } from "../lib/webauthn";
 import { PasskeySettingsCard } from "./PasskeySettings";
 
 export interface Member {
@@ -100,6 +100,9 @@ export function TotpEnrollmentScreen({
   const [submitting, setSubmitting] = useState(false);
   const [recoveryCodes, setRecoveryCodes] = useState<string[] | null>(null);
   const [enrolledMember, setEnrolledMember] = useState<Member>(member);
+  const [passkeyPrompting, setPasskeyPrompting] = useState(false);
+  const [passkeyDone, setPasskeyDone] = useState(false);
+  const [passkeyError, setPasskeyError] = useState<string | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -165,7 +168,7 @@ export function TotpEnrollmentScreen({
         </div>
 
         {recoveryCodes ? (
-          <div className="mt-6">
+          <div className="mt-6 space-y-4">
             <RecoveryCodesPanel
               codes={recoveryCodes}
               title="Save your backup recovery codes"
@@ -173,6 +176,39 @@ export function TotpEnrollmentScreen({
               actionLabel="Continue to Ollin"
               onContinue={() => onComplete(enrolledMember)}
             />
+            <div className="rounded-xl border border-stone-200 bg-stone-50 p-4">
+              <p className="text-xs font-medium text-stone-700">Optional: Add a Passkey for passwordless sign-in</p>
+              {passkeyDone ? (
+                <p className="mt-2 text-xs font-medium text-emerald-700">Passkey registered.</p>
+              ) : (
+                <div className="mt-2 space-y-2">
+                  {passkeyError && (
+                    <p role="alert" className="text-xs text-red-700">
+                      {passkeyError}
+                    </p>
+                  )}
+                  <button
+                    type="button"
+                    disabled={passkeyPrompting}
+                    onClick={async () => {
+                      setPasskeyError(null);
+                      setPasskeyPrompting(true);
+                      try {
+                        await registerPasskey(`${enrolledMember.username}'s Passkey`);
+                        setPasskeyDone(true);
+                      } catch (err) {
+                        setPasskeyError(err instanceof Error ? err.message : "Passkey registration failed");
+                      } finally {
+                        setPasskeyPrompting(false);
+                      }
+                    }}
+                    className="rounded-lg border border-stone-300 bg-white px-3 py-1.5 text-xs font-medium text-stone-700 hover:bg-stone-100 disabled:opacity-50"
+                  >
+                    {passkeyPrompting ? "Waiting for Passkey…" : "Register a Passkey (optional)"}
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
         ) : (
           <form onSubmit={handleVerify} className="mt-6 space-y-5">
@@ -310,6 +346,31 @@ export function SecuritySettingsView({ onBack }: { onBack: () => void }) {
   const [recoveryCodes, setRecoveryCodes] = useState<string[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [revokingSessions, setRevokingSessions] = useState(false);
+  const [sessionsMessage, setSessionsMessage] = useState<string | null>(null);
+  const [sessionsError, setSessionsError] = useState<string | null>(null);
+
+  async function handleRevokeOtherSessions() {
+    setSessionsError(null);
+    setSessionsMessage(null);
+    setRevokingSessions(true);
+    try {
+      const data = await postJSON<{ revoked_count: number }>(
+        "/api/auth/sessions/revoke-others",
+        {},
+        "Failed to revoke other sessions",
+      );
+      setSessionsMessage(
+        data.revoked_count === 0
+          ? "No other active sessions found."
+          : `Signed out ${data.revoked_count} other session${data.revoked_count === 1 ? "" : "s"}.`,
+      );
+    } catch (err) {
+      setSessionsError(err instanceof Error ? err.message : "Unable to reach server");
+    } finally {
+      setRevokingSessions(false);
+    }
+  }
 
   async function handleStartRotate(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -365,6 +426,31 @@ export function SecuritySettingsView({ onBack }: { onBack: () => void }) {
       </div>
 
       <PasskeySettingsCard />
+
+      <section className="rounded-2xl border border-stone-200 bg-white p-6 shadow-sm">
+        <h2 className="text-lg font-medium text-stone-900">Active Sessions</h2>
+        <p className="mt-1 text-sm text-stone-600">
+          Sign out all other browsers or devices where your account is currently signed in.
+        </p>
+        {sessionsError && (
+          <p role="alert" className="mt-3 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">
+            {sessionsError}
+          </p>
+        )}
+        {sessionsMessage && (
+          <p className="mt-3 rounded-lg bg-emerald-50 px-3 py-2 text-sm text-emerald-800">
+            {sessionsMessage}
+          </p>
+        )}
+        <button
+          type="button"
+          onClick={handleRevokeOtherSessions}
+          disabled={revokingSessions}
+          className="mt-4 rounded-lg border border-stone-300 px-4 py-2 text-sm font-medium text-stone-700 hover:bg-stone-100 disabled:opacity-50"
+        >
+          {revokingSessions ? "Signing out…" : "Sign out other sessions"}
+        </button>
+      </section>
 
       <section className="rounded-2xl border border-stone-200 bg-white p-6 shadow-sm">
         {recoveryCodes ? (

@@ -27,6 +27,8 @@ export default function App() {
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [passkeySubmitting, setPasskeySubmitting] = useState(false);
+  const [showInviteCodeForm, setShowInviteCodeForm] = useState(false);
+  const [inviteCodeInput, setInviteCodeInput] = useState("");
 
   useEffect(() => {
     let active = true;
@@ -200,6 +202,56 @@ export default function App() {
           >
             {passkeySubmitting ? "Waiting for Passkey…" : "Sign in with Passkey"}
           </button>
+
+          <div className="mt-4 text-center">
+            <button
+              type="button"
+              onClick={() => {
+                setShowInviteCodeForm((prev) => !prev);
+                setError(null);
+              }}
+              className="text-xs font-medium text-stone-600 underline hover:text-stone-900"
+            >
+              {showInviteCodeForm ? "Hide invite code form" : "Have an invite code?"}
+            </button>
+          </div>
+
+          {showInviteCodeForm && (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                const raw = inviteCodeInput.trim();
+                if (!raw) return;
+                const urlMatch = raw.match(/\/invite\/([^/?#]+)/);
+                const extracted = urlMatch ? decodeURIComponent(urlMatch[1]) : raw;
+                setInviteToken(extracted);
+                setInviteCodeInput("");
+                setShowInviteCodeForm(false);
+              }}
+              className="mt-3 space-y-2 rounded-xl border border-stone-200 bg-stone-50 p-3"
+            >
+              <label htmlFor="manual-invite-code" className="block text-xs font-medium text-stone-700">
+                Invite code or link
+              </label>
+              <div className="flex gap-2">
+                <input
+                  id="manual-invite-code"
+                  type="text"
+                  required
+                  value={inviteCodeInput}
+                  onChange={(e) => setInviteCodeInput(e.target.value)}
+                  placeholder="Paste invite code or /invite/..."
+                  className="min-w-0 flex-1 rounded-lg border border-stone-300 bg-white px-2.5 py-1.5 text-xs text-stone-900 focus:border-stone-900 focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  className="rounded-lg bg-stone-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-stone-800"
+                >
+                  Continue
+                </button>
+              </div>
+            </form>
+          )}
         </section>
       </main>
     );

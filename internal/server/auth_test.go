@@ -241,6 +241,62 @@ func TestSessionMeAndLogout(t *testing.T) {
 	}
 }
 
+func TestRevokeOtherSessions(t *testing.T) {
+	handler := setupTestApp(t)
+
+	// Log in twice as admin to create two separate active sessions.
+	secret, _, cookie1 := enrollAdminTOTP(t, handler)
+	login2 := postLogin(t, handler, "admin", "correct-horse-battery-staple")
+	if login2.Code != http.StatusOK {
+		t.Fatalf("second login failed: %d", login2.Code)
+	}
+	var login2Cookie *http.Cookie
+	for _, c := range login2.Result().Cookies() {
+		if c.Name == auth.SessionCookieName {
+			login2Cookie = c
+		}
+	}
+	code, err := totp.GenerateCode(secret, time.Now().UTC())
+	if err != nil {
+		t.Fatalf("generate totp code: %v", err)
+	}
+	verifyReq := httptest.NewRequest(http.MethodPost, "/api/auth/totp/verify", bytes.NewBufferString(`{"code":"`+code+`"}`))
+	verifyReq.Header.Set("Content-Type", "application/json")
+	verifyReq.AddCookie(login2Cookie)
+	verifyRec := httptest.NewRecorder()
+	handler.ServeHTTP(verifyRec, verifyReq)
+	if verifyRec.Code != http.StatusOK {
+		t.Fatalf("verify second session failed: %d: %s", verifyRec.Code, verifyRec.Body.String())
+	}
+	cookie2 := verifyRec.Result().Cookies()[0]
+
+	// Revoke other sessions using cookie2.
+	revokeReq := httptest.NewRequest(http.MethodPost, "/api/auth/sessions/revoke-others", nil)
+	revokeReq.AddCookie(cookie2)
+	revokeRec := httptest.NewRecorder()
+	handler.ServeHTTP(revokeRec, revokeReq)
+	if revokeRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 from revoke-others, got %d: %s", revokeRec.Code, revokeRec.Body.String())
+	}
+
+	// cookie2 remains valid; cookie1 is invalidated.
+	me2Req := httptest.NewRequest(http.MethodGet, "/api/auth/me", nil)
+	me2Req.AddCookie(cookie2)
+	me2Rec := httptest.NewRecorder()
+	handler.ServeHTTP(me2Rec, me2Req)
+	if me2Rec.Code != http.StatusOK {
+		t.Errorf("expected current session to remain valid (200), got %d", me2Rec.Code)
+	}
+
+	me1Req := httptest.NewRequest(http.MethodGet, "/api/auth/me", nil)
+	me1Req.AddCookie(cookie1)
+	me1Rec := httptest.NewRecorder()
+	handler.ServeHTTP(me1Rec, me1Req)
+	if me1Rec.Code != http.StatusUnauthorized {
+		t.Errorf("expected other session to be revoked (401), got %d", me1Rec.Code)
+	}
+}
+
 func TestEmbeddedSPAServesIndexHTML(t *testing.T) {
 	if _, err := web.DistFS.Open("dist/index.html"); err != nil {
 		t.Skip("web/dist/index.html not built; run make build-web first")

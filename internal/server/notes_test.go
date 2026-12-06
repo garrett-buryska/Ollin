@@ -391,6 +391,18 @@ func TestNotesVisibilityPermissionMatrix(t *testing.T) {
 		"body":  "collaborative edit",
 	}, carolCookie); rec.Code != http.StatusOK {
 		t.Errorf("expected 200 for carol PUT household_edit, got %d: %s", rec.Code, rec.Body.String())
+	} else {
+		var updated struct {
+			Note struct {
+				LastEditedByUsername string `json:"last_edited_by_username"`
+			} `json:"note"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &updated); err != nil {
+			t.Fatalf("decode updated note: %v", err)
+		}
+		if updated.Note.LastEditedByUsername != "carol" {
+			t.Errorf("expected last_edited_by_username = carol, got %q", updated.Note.LastEditedByUsername)
+		}
 	}
 
 	// Carol cannot change visibility or delete Bob's household_edit or household_view notes (403).
@@ -414,20 +426,26 @@ func TestNotesVisibilityPermissionMatrix(t *testing.T) {
 		t.Errorf("expected 404 for admin DELETE bob private note, got %d", rec.Code)
 	}
 
-	// Admin cannot edit body of Bob's household_view note (403), but CAN change visibility and delete shared notes.
+	// Admin cannot edit body, change visibility, or delete Bob's household_view note (403),
+	// but CAN change visibility and delete household_edit notes.
 	if rec := doJSONWithCookie(t, handler, http.MethodPut, "/api/notes/"+viewNote.ID, map[string]any{
 		"title": "Admin Edit",
 		"body":  "nope",
 	}, adminCookie); rec.Code != http.StatusForbidden {
 		t.Errorf("expected 403 for admin PUT household_view, got %d", rec.Code)
 	}
+	if rec := doJSONWithCookie(t, handler, http.MethodPatch, "/api/notes/"+viewNote.ID+"/visibility", map[string]any{
+		"visibility": "private",
+	}, adminCookie); rec.Code != http.StatusForbidden {
+		t.Errorf("expected 403 for admin PATCH visibility on household_view, got %d", rec.Code)
+	}
+	if rec := doJSONWithCookie(t, handler, http.MethodDelete, "/api/notes/"+viewNote.ID, nil, adminCookie); rec.Code != http.StatusForbidden {
+		t.Errorf("expected 403 for admin DELETE household_view, got %d", rec.Code)
+	}
 	if rec := doJSONWithCookie(t, handler, http.MethodPatch, "/api/notes/"+editNote.ID+"/visibility", map[string]any{
 		"visibility": "household_view",
 	}, adminCookie); rec.Code != http.StatusOK {
 		t.Errorf("expected 200 for admin PATCH visibility on household_edit, got %d: %s", rec.Code, rec.Body.String())
-	}
-	if rec := doJSONWithCookie(t, handler, http.MethodDelete, "/api/notes/"+viewNote.ID, nil, adminCookie); rec.Code != http.StatusNoContent {
-		t.Errorf("expected 204 for admin DELETE household_view, got %d: %s", rec.Code, rec.Body.String())
 	}
 
 	// Owner (Bob) can change his own note's visibility back to private.

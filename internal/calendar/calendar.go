@@ -43,7 +43,7 @@ func (r RecurrenceRule) isValid() bool {
 	}
 }
 
-const eventSelectColumns = `e.id::text, e.owner_id::text, m.username, e.title, e.description,
+const eventSelectColumns = `e.id::text, e.owner_id::text, m.username, COALESCE(e.last_edited_by::text, ''), COALESCE(le.username, ''), e.title, e.description,
 	e.start_at, e.end_at, e.all_day, e.timezone, e.visibility, e.recurrence, e.created_at, e.updated_at`
 
 func (v Visibility) isValid() bool {
@@ -57,10 +57,12 @@ func (v Visibility) isValid() bool {
 
 // Event represents a scheduled Calendar Event owned by a Member.
 type Event struct {
-	ID          string     `json:"id"`
-	OwnerID     string     `json:"owner_id"`
-	OwnerName   string     `json:"owner_name,omitempty"`
-	Title       string     `json:"title"`
+	ID               string     `json:"id"`
+	OwnerID          string     `json:"owner_id"`
+	OwnerName        string     `json:"owner_name,omitempty"`
+	LastEditedBy     string     `json:"last_edited_by,omitempty"`
+	LastEditedByName string     `json:"last_edited_by_name,omitempty"`
+	Title            string     `json:"title"`
 	Description string     `json:"description"`
 	StartAt       time.Time      `json:"start_at"`
 	EndAt         time.Time      `json:"end_at"`
@@ -166,6 +168,8 @@ func scanEvent(row pgx.Row) (Event, error) {
 		&ev.ID,
 		&ev.OwnerID,
 		&ev.OwnerName,
+		&ev.LastEditedBy,
+		&ev.LastEditedByName,
 		&ev.Title,
 		&ev.Description,
 		&ev.StartAt,
@@ -207,6 +211,7 @@ func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 		SELECT `+eventSelectColumns+`
 		FROM events e
 		JOIN members m ON m.id = e.owner_id
+		LEFT JOIN members le ON le.id = e.last_edited_by
 		WHERE (e.owner_id = $1 OR e.visibility IN ('household_view', 'household_edit'))
 		  AND (
 			(e.recurrence = 'none' AND ($2::timestamptz IS NULL OR e.end_at >= $2) AND ($3::timestamptz IS NULL OR e.start_at <= $3))
@@ -263,14 +268,15 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 
 	ev, err := scanEvent(h.pool.QueryRow(r.Context(), `
 		WITH inserted AS (
-			INSERT INTO events (owner_id, title, description, start_at, end_at, all_day, timezone, visibility, recurrence)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-			RETURNING id, owner_id, title, description, start_at, end_at, all_day, timezone, visibility, recurrence, created_at, updated_at
+			INSERT INTO events (owner_id, last_edited_by, title, description, start_at, end_at, all_day, timezone, visibility, recurrence)
+			VALUES ($1, $1, $2, $3, $4, $5, $6, $7, $8, $9)
+			RETURNING id, owner_id, last_edited_by, title, description, start_at, end_at, all_day, timezone, visibility, recurrence, created_at, updated_at
 		)
-		SELECT i.id::text, i.owner_id::text, m.username, i.title, i.description,
+		SELECT i.id::text, i.owner_id::text, m.username, COALESCE(i.last_edited_by::text, ''), COALESCE(le.username, ''), i.title, i.description,
 		       i.start_at, i.end_at, i.all_day, i.timezone, i.visibility, i.recurrence, i.created_at, i.updated_at
 		FROM inserted i
 		JOIN members m ON m.id = i.owner_id
+		LEFT JOIN members le ON le.id = i.last_edited_by
 	`, member.ID, input.Title, input.Description, input.StartAt, input.EndAt, input.AllDay, input.Timezone, string(input.Visibility), string(input.Recurrence)))
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "failed to create event")
@@ -331,15 +337,16 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 		WITH upd AS (
 			UPDATE events
 			SET title = $1, description = $2, start_at = $3, end_at = $4,
-			    all_day = $5, timezone = $6, visibility = $7, recurrence = $8, updated_at = now()
-			WHERE id::text = $9
-			RETURNING id, owner_id, title, description, start_at, end_at, all_day, timezone, visibility, recurrence, created_at, updated_at
+			    all_day = $5, timezone = $6, visibility = $7, recurrence = $8, last_edited_by = $9, updated_at = now()
+			WHERE id::text = $10
+			RETURNING id, owner_id, last_edited_by, title, description, start_at, end_at, all_day, timezone, visibility, recurrence, created_at, updated_at
 		)
-		SELECT u.id::text, u.owner_id::text, m.username, u.title, u.description,
+		SELECT u.id::text, u.owner_id::text, m.username, COALESCE(u.last_edited_by::text, ''), COALESCE(le.username, ''), u.title, u.description,
 		       u.start_at, u.end_at, u.all_day, u.timezone, u.visibility, u.recurrence, u.created_at, u.updated_at
 		FROM upd u
 		JOIN members m ON m.id = u.owner_id
-	`, input.Title, input.Description, input.StartAt, input.EndAt, input.AllDay, input.Timezone, string(input.Visibility), string(input.Recurrence), ev.ID))
+		LEFT JOIN members le ON le.id = u.last_edited_by
+	`, input.Title, input.Description, input.StartAt, input.EndAt, input.AllDay, input.Timezone, string(input.Visibility), string(input.Recurrence), member.ID, ev.ID))
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "failed to update event")
 		return
@@ -388,6 +395,7 @@ func (h *Handler) loadVisibleEvent(w http.ResponseWriter, r *http.Request, id st
 		SELECT `+eventSelectColumns+`
 		FROM events e
 		JOIN members m ON m.id = e.owner_id
+		LEFT JOIN members le ON le.id = e.last_edited_by
 		WHERE e.id::text = $1
 	`, id))
 	if errors.Is(err, pgx.ErrNoRows) {
