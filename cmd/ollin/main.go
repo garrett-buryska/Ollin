@@ -69,11 +69,7 @@ func run(ctx context.Context, args []string, stdout io.Writer) error {
 
 	auditStore := audit.NewStore(pool)
 	if cfg.AuditRetentionDays > 0 {
-		if pruned, err := auditStore.PruneExpired(ctx, cfg.AuditRetentionDays, time.Now().UTC()); err != nil {
-			log.Printf("audit retention prune error: %v", err)
-		} else if pruned > 0 {
-			log.Printf("audit retention: pruned %d expired entries", pruned)
-		}
+		pruneAudit(ctx, auditStore, cfg.AuditRetentionDays, time.Now().UTC())
 		go func() {
 			ticker := time.NewTicker(24 * time.Hour)
 			defer ticker.Stop()
@@ -82,11 +78,7 @@ func run(ctx context.Context, args []string, stdout io.Writer) error {
 				case <-ctx.Done():
 					return
 				case now := <-ticker.C:
-					if pruned, err := auditStore.PruneExpired(ctx, cfg.AuditRetentionDays, now); err != nil {
-						log.Printf("audit retention prune error: %v", err)
-					} else if pruned > 0 {
-						log.Printf("audit retention: pruned %d expired entries", pruned)
-					}
+					pruneAudit(ctx, auditStore, cfg.AuditRetentionDays, now)
 				}
 			}
 		}()
@@ -112,4 +104,12 @@ func run(ctx context.Context, args []string, stdout io.Writer) error {
 		return fmt.Errorf("shutdown error: %w", err)
 	}
 	return nil
+}
+
+func pruneAudit(ctx context.Context, store *audit.Store, retentionDays int, now time.Time) {
+	if pruned, err := store.PruneExpired(ctx, retentionDays, now); err != nil {
+		log.Printf("audit retention prune error: %v", err)
+	} else if pruned > 0 {
+		log.Printf("audit retention: pruned %d expired entries", pruned)
+	}
 }

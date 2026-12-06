@@ -112,7 +112,7 @@ To expose Ollin securely over HTTPS without opening router ports:
 If the Admin loses access to their password, 2FA authenticator, or Passkey:
 
 ```bash
-sudo -u ollin env $(cat /etc/ollin/.env | xargs) /usr/local/bin/ollin reset-admin
+sudo -u ollin /bin/sh -c 'set -a && . /etc/ollin/.env && set +a && exec /usr/local/bin/ollin reset-admin'
 ```
 
 This resets the Admin's password to `ADMIN_PASSWORD`, clears their 2FA/Passkeys, revokes active sessions, and records an `cli.admin.reset` Audit Entry.

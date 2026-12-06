@@ -81,6 +81,14 @@ describe("AuditLogView", () => {
         expect.any(Object),
       );
     });
+
+    await user.type(screen.getByLabelText("Action"), "note.updated");
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        expect.stringContaining("action=note.updated"),
+        expect.any(Object),
+      );
+    });
   });
 
   it("renders Member view for own security events and shared-item edit history without Admin member filter", async () => {

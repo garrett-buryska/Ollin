@@ -64,92 +64,75 @@ func (s *Store) Record(ctx context.Context, in Input) error {
 	return s.RecordAt(ctx, in, time.Now().UTC())
 }
 
+// SharedMutation describes a create, update, visibility change, or delete on a Note or Event.
+type SharedMutation struct {
+	ActorID       string
+	ActorUsername string
+	Category      Category
+	TargetID      string
+	Title         string
+	OldVisibility string
+	NewVisibility string
+	Action        string
+}
+
 // RecordSharedMutation logs a Note or Event mutation only when the item is or was Household-shared.
 // Private item titles and contents are never recorded.
-func (s *Store) RecordSharedMutation(ctx context.Context, actorID, actorUsername string, category Category, targetID, title, oldVisibility, newVisibility, action string) {
+func (s *Store) RecordSharedMutation(ctx context.Context, m SharedMutation) {
 	if s == nil {
 		return
 	}
 	var actorPtr *string
-	if actorID != "" {
-		id := actorID
+	if m.ActorID != "" {
+		id := m.ActorID
 		actorPtr = &id
+	}
+	emit := func(action, label, vis string, meta map[string]any) {
+		_ = s.Record(ctx, Input{
+			ActorID:       actorPtr,
+			ActorUsername: m.ActorUsername,
+			Category:      m.Category,
+			Action:        action,
+			TargetType:    string(m.Category),
+			TargetID:      m.TargetID,
+			TargetLabel:   label,
+			Visibility:    vis,
+			Metadata:      meta,
+		})
 	}
 
 	// Create
-	if oldVisibility == "" {
-		if newVisibility == "" || newVisibility == "private" {
-			return
+	if m.OldVisibility == "" {
+		if m.NewVisibility != "" && m.NewVisibility != "private" {
+			emit(m.Action, m.Title, m.NewVisibility, nil)
 		}
-		_ = s.Record(ctx, Input{
-			ActorID:       actorPtr,
-			ActorUsername: actorUsername,
-			Category:      category,
-			Action:        action,
-			TargetType:    string(category),
-			TargetID:      targetID,
-			TargetLabel:   title,
-			Visibility:    newVisibility,
-		})
 		return
 	}
 
 	// Delete
-	if newVisibility == "" {
-		if oldVisibility == "private" {
-			return
+	if m.NewVisibility == "" {
+		if m.OldVisibility != "private" {
+			emit(m.Action, m.Title, m.OldVisibility, nil)
 		}
-		_ = s.Record(ctx, Input{
-			ActorID:       actorPtr,
-			ActorUsername: actorUsername,
-			Category:      category,
-			Action:        action,
-			TargetType:    string(category),
-			TargetID:      targetID,
-			TargetLabel:   title,
-			Visibility:    oldVisibility,
-		})
 		return
 	}
 
 	// Visibility change
-	if oldVisibility != newVisibility {
-		label := title
-		if newVisibility == "private" {
+	if m.OldVisibility != m.NewVisibility {
+		label := m.Title
+		if m.NewVisibility == "private" {
 			label = ""
 		}
-		_ = s.Record(ctx, Input{
-			ActorID:       actorPtr,
-			ActorUsername: actorUsername,
-			Category:      category,
-			Action:        string(category) + ".visibility_changed",
-			TargetType:    string(category),
-			TargetID:      targetID,
-			TargetLabel:   label,
-			Visibility:    newVisibility,
-			Metadata: map[string]any{
-				"from_visibility": oldVisibility,
-				"to_visibility":   newVisibility,
-			},
+		emit(string(m.Category)+".visibility_changed", label, m.NewVisibility, map[string]any{
+			"from_visibility": m.OldVisibility,
+			"to_visibility":   m.NewVisibility,
 		})
-		return
 	}
 
-	// Update while staying private -> do not log.
-	if newVisibility == "private" {
-		return
+	// Content update (when the request was an update, not a pure visibility patch, and item remains shared)
+	if m.Action != string(m.Category)+".visibility_changed" && m.NewVisibility != "private" {
+		emit(m.Action, m.Title, m.NewVisibility, nil)
 	}
-
-	_ = s.Record(ctx, Input{
-		ActorID:       actorPtr,
-		ActorUsername: actorUsername,
-		Category:      category,
-		Action:        action,
-		TargetType:    string(category),
-		TargetID:      targetID,
-		TargetLabel:   title,
-		Visibility:    newVisibility,
-	})
 }
 
 // RecordAt appends an immutable Audit Entry at the given timestamp.

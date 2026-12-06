@@ -227,7 +227,10 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	h.audit.RecordSharedMutation(r.Context(), member.ID, member.Username, audit.CategoryNote, n.ID, n.Title, "", string(n.Visibility), "note.created")
+	h.audit.RecordSharedMutation(r.Context(), audit.SharedMutation{
+		ActorID: actorIDOrEmpty(member), ActorUsername: member.Username, Category: audit.CategoryNote,
+		TargetID: n.ID, Title: n.Title, NewVisibility: string(n.Visibility), Action: "note.created",
+	})
 
 	writeJSON(w, http.StatusCreated, map[string]any{"note": n})
 }
@@ -315,7 +318,10 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	h.audit.RecordSharedMutation(r.Context(), member.ID, member.Username, audit.CategoryNote, updated.ID, updated.Title, string(existing.Visibility), string(updated.Visibility), "note.updated")
+	h.audit.RecordSharedMutation(r.Context(), audit.SharedMutation{
+		ActorID: actorIDOrEmpty(member), ActorUsername: member.Username, Category: audit.CategoryNote,
+		TargetID: updated.ID, Title: updated.Title, OldVisibility: string(existing.Visibility), NewVisibility: string(updated.Visibility), Action: "note.updated",
+	})
 
 	writeJSON(w, http.StatusOK, map[string]any{"note": updated})
 }
@@ -365,7 +371,10 @@ func (h *Handler) ChangeVisibility(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	h.audit.RecordSharedMutation(r.Context(), member.ID, member.Username, audit.CategoryNote, updated.ID, updated.Title, string(existing.Visibility), string(updated.Visibility), "note.visibility_changed")
+	h.audit.RecordSharedMutation(r.Context(), audit.SharedMutation{
+		ActorID: actorIDOrEmpty(member), ActorUsername: member.Username, Category: audit.CategoryNote,
+		TargetID: updated.ID, Title: updated.Title, OldVisibility: string(existing.Visibility), NewVisibility: string(updated.Visibility), Action: "note.visibility_changed",
+	})
 
 	writeJSON(w, http.StatusOK, map[string]any{"note": updated})
 }
@@ -392,9 +401,16 @@ func (h *Handler) Delete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	h.audit.RecordSharedMutation(r.Context(), member.ID, member.Username, audit.CategoryNote, existing.ID, existing.Title, string(existing.Visibility), "", "note.deleted")
+	h.audit.RecordSharedMutation(r.Context(), audit.SharedMutation{
+		ActorID: actorIDOrEmpty(member), ActorUsername: member.Username, Category: audit.CategoryNote,
+		TargetID: existing.ID, Title: existing.Title, OldVisibility: string(existing.Visibility), Action: "note.deleted",
+	})
 
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func actorIDOrEmpty(m auth.Member) string {
+	return m.ID
 }
 
 func writeJSON(w http.ResponseWriter, status int, payload any) {

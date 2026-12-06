@@ -256,6 +256,35 @@ func TestAuditSharedItemsAndPrivatePrivacy(t *testing.T) {
 	if sharedEvRec.Code != http.StatusCreated {
 		t.Fatalf("create shared event = %d: %s", sharedEvRec.Code, sharedEvRec.Body.String())
 	}
+	var sharedEvBody struct {
+		Event struct {
+			ID string `json:"id"`
+		} `json:"event"`
+	}
+	_ = json.Unmarshal(sharedEvRec.Body.Bytes(), &sharedEvBody)
+
+	authedJSON(t, handler, http.MethodPut, "/api/events/"+sharedEvBody.Event.ID, map[string]any{
+		"title":       "Household Dinner Updated",
+		"description": "Pasta night updated",
+		"start_at":    start,
+		"end_at":      end,
+		"visibility":  "household_view",
+	}, adminCookie)
+	authedJSON(t, handler, http.MethodDelete, "/api/events/"+sharedEvBody.Event.ID, nil, adminCookie)
+
+	// Shared note deleted also emits note.deleted.
+	sharedDelNoteRec := authedJSON(t, handler, http.MethodPost, "/api/notes", map[string]any{
+		"title":      "Temporary Shared Note",
+		"body":       "Temp body",
+		"visibility": "household_view",
+	}, adminCookie)
+	var sharedDelNoteBody struct {
+		Note struct {
+			ID string `json:"id"`
+		} `json:"note"`
+	}
+	_ = json.Unmarshal(sharedDelNoteRec.Body.Bytes(), &sharedDelNoteBody)
+	authedJSON(t, handler, http.MethodDelete, "/api/notes/"+sharedDelNoteBody.Note.ID, nil, adminCookie)
 
 	auditRec := getJSON(t, handler, "/api/audit", adminCookie)
 	if auditRec.Code != http.StatusOK {
@@ -269,6 +298,7 @@ func TestAuditSharedItemsAndPrivatePrivacy(t *testing.T) {
 		"Private Dentist Appointment",
 		"Secret root canal",
 		"Pasta night",
+		"Temp body",
 	} {
 		if strings.Contains(raw, forbidden) {
 			t.Fatalf("audit log leaked private/body string %q in %s", forbidden, raw)
@@ -276,7 +306,15 @@ func TestAuditSharedItemsAndPrivatePrivacy(t *testing.T) {
 	}
 
 	entries := decodeAuditList(t, auditRec)
-	for _, want := range []string{"note.created", "note.updated", "note.visibility_changed", "event.created"} {
+	for _, want := range []string{
+		"note.created",
+		"note.updated",
+		"note.visibility_changed",
+		"note.deleted",
+		"event.created",
+		"event.updated",
+		"event.deleted",
+	} {
 		if !hasAuditAction(entries, want) {
 			t.Fatalf("expected audit action %q in %+v", want, entries)
 		}

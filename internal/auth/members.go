@@ -1,10 +1,12 @@
 package auth
 
 import (
+	"errors"
 	"net/http"
 	"time"
 
 	"github.com/garrett-buryska/ollin/internal/db"
+	"github.com/jackc/pgx/v5"
 )
 
 // MemberSummary is the Admin-facing representation of a Household Member.
@@ -82,11 +84,7 @@ func (h *Handler) DisableMember(w http.ResponseWriter, r *http.Request) {
 		RETURNING username
 	`, targetID).Scan(&targetUsername)
 	if err != nil {
-		if err.Error() == "no rows in result set" {
-			writeJSONError(w, http.StatusNotFound, "member not found")
-			return
-		}
-		writeJSONError(w, http.StatusBadRequest, "invalid member id")
+		handleMemberLookupError(w, err)
 		return
 	}
 
@@ -120,11 +118,7 @@ func (h *Handler) EnableMember(w http.ResponseWriter, r *http.Request) {
 		RETURNING username
 	`, targetID).Scan(&targetUsername)
 	if err != nil {
-		if err.Error() == "no rows in result set" {
-			writeJSONError(w, http.StatusNotFound, "member not found")
-			return
-		}
-		writeJSONError(w, http.StatusBadRequest, "invalid member id")
+		handleMemberLookupError(w, err)
 		return
 	}
 
@@ -149,11 +143,7 @@ func (h *Handler) DeleteMember(w http.ResponseWriter, r *http.Request) {
 	var targetUsername string
 	err := h.pool.QueryRow(r.Context(), `DELETE FROM members WHERE id = $1 RETURNING username`, targetID).Scan(&targetUsername)
 	if err != nil {
-		if err.Error() == "no rows in result set" {
-			writeJSONError(w, http.StatusNotFound, "member not found")
-			return
-		}
-		writeJSONError(w, http.StatusBadRequest, "invalid member id")
+		handleMemberLookupError(w, err)
 		return
 	}
 
@@ -201,4 +191,12 @@ func (h *Handler) ResetMemberAuth(w http.ResponseWriter, r *http.Request) {
 	h.recordSecurityAudit(r.Context(), &info.Member, info.Member.Username, "admin.member.reset_auth", "member", targetID, targetUsername, nil)
 
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func handleMemberLookupError(w http.ResponseWriter, err error) {
+	if errors.Is(err, pgx.ErrNoRows) {
+		writeJSONError(w, http.StatusNotFound, "member not found")
+		return
+	}
+	writeJSONError(w, http.StatusBadRequest, "invalid member id")
 }

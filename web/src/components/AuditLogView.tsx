@@ -101,7 +101,7 @@ export function AuditLogView({ currentMemberRole, onBack }: AuditLogViewProps) {
           <p className="mt-1 text-sm text-stone-600">
             {isAdmin
               ? "Immutable record of Household security events and shared Note/Event changes."
-              : "Your security events and edit history for Household-shared Notes and Events."}
+              : "Your security Audit Entries and changes to Household-shared Notes and Events."}
           </p>
         </div>
         <button
