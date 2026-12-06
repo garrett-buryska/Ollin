@@ -174,15 +174,7 @@ func (m *Manager) AttachRawOCI(ctx context.Context, actor Actor, in AttachRawOCI
 		return App{}, fmt.Errorf("%w: pull image: %v", errOrchestration, err)
 	}
 
-	containerEnv := maps.Clone(norm.Env)
-	if containerEnv == nil {
-		containerEnv = make(map[string]string)
-	}
-	if prov.DatabaseURL != "" {
-		containerEnv["DATABASE_URL"] = prov.DatabaseURL
-	}
-	containerEnv["OLLIN_CORE_URL"] = m.cfg.CoreURL()
-	containerEnv["OLLIN_APP_TOKEN"] = rawToken
+	containerEnv := buildContainerEnv(norm.Env, prov.DatabaseURL, m.cfg.CoreURL(), rawToken)
 
 	spec := ContainerSpec{
 		Name:          "ollin-app-" + norm.Subdomain,
@@ -360,16 +352,303 @@ func (m *Manager) ReconcileRoutes(ctx context.Context) error {
 
 	var errs []error
 	for _, app := range appsList {
-		route := CaddyRoute{
-			ID:       caddyRouteID(app.Subdomain),
-			Host:     m.cfg.AppHost(app.Subdomain),
-			Upstream: fmt.Sprintf("127.0.0.1:%d", app.HostPort),
-		}
+		route := m.appRoute(app.Subdomain, app.HostPort)
 		if err := m.caddy.UpsertAppRoute(ctx, route); err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", app.Subdomain, err))
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// ReconcileRoutesAdmin reconciles Caddy routes for all running Apps and records an Audit Entry.
+func (m *Manager) ReconcileRoutesAdmin(ctx context.Context, actor Actor) error {
+	if err := m.ReconcileRoutes(ctx); err != nil {
+		return fmt.Errorf("%w: %v", errOrchestration, err)
+	}
+
+	_ = m.audit.Record(ctx, audit.Input{
+		ActorID:       &actor.ID,
+		ActorUsername: actor.Username,
+		Category:      audit.CategorySecurity,
+		Action:        "admin.app.reconcile",
+		TargetType:    "app",
+		TargetLabel:   "routes",
+	})
+	return nil
+}
+
+// InspectStatus returns the live container status and persisted App record.
+func (m *Manager) InspectStatus(ctx context.Context, appID string) (App, ContainerStatus, error) {
+	app, err := m.getAppByID(ctx, appID)
+	if err != nil {
+		return App{}, ContainerStatus{}, err
+	}
+	if m.docker == nil || app.ContainerID == "" {
+		return app, ContainerStatus{State: string(app.Status), Running: app.Status == StatusRunning}, nil
+	}
+	status, err := m.docker.InspectContainer(ctx, app.ContainerID)
+	if err != nil {
+		return App{}, ContainerStatus{}, fmt.Errorf("%w: %v", errOrchestration, err)
+	}
+	return app, status, nil
+}
+
+// Logs fetches trailing container logs for an attached App.
+func (m *Manager) Logs(ctx context.Context, appID string, tail int) (string, error) {
+	app, err := m.getAppByID(ctx, appID)
+	if err != nil {
+		return "", err
+	}
+	if m.docker == nil || app.ContainerID == "" {
+		return "", nil
+	}
+	logs, err := m.docker.ContainerLogs(ctx, app.ContainerID, tail)
+	if err != nil {
+		return "", fmt.Errorf("%w: %v", errOrchestration, err)
+	}
+	return logs, nil
+}
+
+// Start starts an attached App's container, syncs its Caddy route, and records an Audit Entry.
+func (m *Manager) Start(ctx context.Context, actor Actor, appID string) (App, error) {
+	return m.transitionLifecycle(ctx, actor, appID, "admin.app.start", StatusRunning, func(containerID string) error {
+		return m.docker.StartContainer(ctx, containerID)
+	})
+}
+
+// Stop stops an attached App's container, removes its Caddy route, and records an Audit Entry.
+func (m *Manager) Stop(ctx context.Context, actor Actor, appID string) (App, error) {
+	return m.transitionLifecycle(ctx, actor, appID, "admin.app.stop", StatusStopped, func(containerID string) error {
+		return m.docker.StopContainer(ctx, containerID)
+	})
+}
+
+// Restart restarts an attached App's container, syncs its Caddy route, and records an Audit Entry.
+func (m *Manager) Restart(ctx context.Context, actor Actor, appID string) (App, error) {
+	return m.transitionLifecycle(ctx, actor, appID, "admin.app.restart", StatusRunning, func(containerID string) error {
+		return m.docker.RestartContainer(ctx, containerID)
+	})
+}
+
+// UpdateEnv updates an App's environment variable configuration, recreates its container, and records an Audit Entry.
+func (m *Manager) UpdateEnv(ctx context.Context, actor Actor, appID string, env map[string]string) (App, error) {
+	app, err := m.getAppByID(ctx, appID)
+	if err != nil {
+		return App{}, err
+	}
+
+	normEnv := normalizeEnv(env)
+	envJSON, err := json.Marshal(normEnv)
+	if err != nil {
+		return App{}, err
+	}
+
+	if _, err := m.pool.Exec(ctx, `UPDATE installed_apps SET env_config = $2, updated_at = now() WHERE id = $1`, app.ID, envJSON); err != nil {
+		return App{}, err
+	}
+	app.EnvConfig = normEnv
+
+	updated, err := m.recreateContainer(ctx, app, normEnv, app.Status == StatusRunning)
+	if err != nil {
+		return App{}, err
+	}
+
+	keys := make([]string, 0, len(normEnv))
+	for k := range normEnv {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+
+	_ = m.audit.Record(ctx, audit.Input{
+		ActorID:       &actor.ID,
+		ActorUsername: actor.Username,
+		Category:      audit.CategorySecurity,
+		Action:        "admin.app.env_update",
+		TargetType:    "app",
+		TargetID:      updated.ID,
+		TargetLabel:   updated.Subdomain,
+		Metadata: map[string]any{
+			"keys": keys,
+		},
+	})
+
+	return updated, nil
+}
+
+// Update re-pulls an App's OCI image and recreates its container while preserving its database and volumes.
+func (m *Manager) Update(ctx context.Context, actor Actor, appID string) (App, error) {
+	app, err := m.getAppByID(ctx, appID)
+	if err != nil {
+		return App{}, err
+	}
+	if m.docker != nil {
+		if err := m.docker.PullImage(ctx, app.Image); err != nil {
+			return App{}, fmt.Errorf("%w: pull image: %v", errOrchestration, err)
+		}
+	}
+
+	updated, err := m.recreateContainer(ctx, app, app.EnvConfig, true)
+	if err != nil {
+		return App{}, err
+	}
+
+	_ = m.audit.Record(ctx, audit.Input{
+		ActorID:       &actor.ID,
+		ActorUsername: actor.Username,
+		Category:      audit.CategorySecurity,
+		Action:        "admin.app.update",
+		TargetType:    "app",
+		TargetID:      updated.ID,
+		TargetLabel:   updated.Subdomain,
+		Metadata: map[string]any{
+			"image": updated.Image,
+		},
+	})
+
+	return updated, nil
+}
+
+func (m *Manager) recreateContainer(ctx context.Context, app App, env map[string]string, startAfterCreate bool) (App, error) {
+	rawToken, tokenHash, err := generateAppToken()
+	if err != nil {
+		return App{}, fmt.Errorf("%w: generate app token: %v", errOrchestration, err)
+	}
+
+	var dbURL string
+	if app.DatabaseName != "" {
+		prov, err := provisionAppDatabase(ctx, m.pool, m.cfg.DatabaseURL, app.Subdomain)
+		if err != nil {
+			return App{}, fmt.Errorf("%w: provision database: %v", errOrchestration, err)
+		}
+		dbURL = prov.DatabaseURL
+	}
+
+	newContainerID := app.ContainerID
+	if m.docker != nil {
+		if app.ContainerID != "" {
+			if err := m.docker.StopContainer(ctx, app.ContainerID); err != nil {
+				return App{}, fmt.Errorf("%w: stop container: %v", errOrchestration, err)
+			}
+			if err := m.docker.RemoveContainer(ctx, app.ContainerID); err != nil {
+				return App{}, fmt.Errorf("%w: remove container: %v", errOrchestration, err)
+			}
+		}
+
+		containerEnv := buildContainerEnv(env, dbURL, m.cfg.CoreURL(), rawToken)
+		spec := ContainerSpec{
+			Name:          "ollin-app-" + app.Subdomain,
+			Image:         app.Image,
+			HostPort:      app.HostPort,
+			ContainerPort: app.ContainerPort,
+			Env:           formatEnvSlice(containerEnv),
+			Binds:         app.Volumes,
+		}
+		newContainerID, err = m.docker.CreateContainer(ctx, spec)
+		if err != nil {
+			return App{}, fmt.Errorf("%w: create container: %v", errOrchestration, err)
+		}
+		if startAfterCreate {
+			if err := m.docker.StartContainer(ctx, newContainerID); err != nil {
+				return App{}, fmt.Errorf("%w: start container: %v", errOrchestration, err)
+			}
+		}
+	}
+
+	targetStatus := StatusStopped
+	if startAfterCreate {
+		targetStatus = StatusRunning
+		if m.caddy != nil {
+			if err := m.caddy.UpsertAppRoute(ctx, m.appRoute(app.Subdomain, app.HostPort)); err != nil {
+				return App{}, fmt.Errorf("%w: sync caddy route: %v", errOrchestration, err)
+			}
+		}
+	}
+
+	row := m.pool.QueryRow(ctx, `
+		UPDATE installed_apps
+		SET container_id = $2, app_token_hash = $3, status = $4, updated_at = now()
+		WHERE id = $1
+		RETURNING `+appColumns, app.ID, newContainerID, tokenHash, string(targetStatus))
+	return m.scanApp(row)
+}
+
+func buildContainerEnv(env map[string]string, dbURL, coreURL, rawToken string) map[string]string {
+	containerEnv := maps.Clone(env)
+	if containerEnv == nil {
+		containerEnv = make(map[string]string)
+	}
+	if dbURL != "" {
+		containerEnv["DATABASE_URL"] = dbURL
+	}
+	containerEnv["OLLIN_CORE_URL"] = coreURL
+	containerEnv["OLLIN_APP_TOKEN"] = rawToken
+	return containerEnv
+}
+
+func (m *Manager) transitionLifecycle(
+	ctx context.Context,
+	actor Actor,
+	appID, auditAction string,
+	targetStatus Status,
+	dockerOp func(containerID string) error,
+) (App, error) {
+	app, err := m.getAppByID(ctx, appID)
+	if err != nil {
+		return App{}, err
+	}
+	if m.docker != nil && app.ContainerID != "" {
+		if err := dockerOp(app.ContainerID); err != nil {
+			return App{}, fmt.Errorf("%w: %v", errOrchestration, err)
+		}
+	}
+	if m.caddy != nil {
+		if targetStatus == StatusRunning {
+			if err := m.caddy.UpsertAppRoute(ctx, m.appRoute(app.Subdomain, app.HostPort)); err != nil {
+				return App{}, fmt.Errorf("%w: sync caddy route: %v", errOrchestration, err)
+			}
+		} else {
+			if err := m.caddy.RemoveAppRoute(ctx, caddyRouteID(app.Subdomain)); err != nil {
+				return App{}, fmt.Errorf("%w: remove caddy route: %v", errOrchestration, err)
+			}
+		}
+	}
+
+	updated, err := m.updateAppStatus(ctx, app.ID, targetStatus)
+	if err != nil {
+		return App{}, err
+	}
+
+	_ = m.audit.Record(ctx, audit.Input{
+		ActorID:       &actor.ID,
+		ActorUsername: actor.Username,
+		Category:      audit.CategorySecurity,
+		Action:        auditAction,
+		TargetType:    "app",
+		TargetID:      updated.ID,
+		TargetLabel:   updated.Subdomain,
+		Metadata: map[string]any{
+			"status": string(targetStatus),
+		},
+	})
+
+	return updated, nil
+}
+
+func (m *Manager) updateAppStatus(ctx context.Context, appID string, status Status) (App, error) {
+	row := m.pool.QueryRow(ctx, `
+		UPDATE installed_apps
+		SET status = $2, updated_at = now()
+		WHERE id = $1
+		RETURNING `+appColumns, appID, string(status))
+	return m.scanApp(row)
+}
+
+func (m *Manager) appRoute(subdomain string, hostPort int) CaddyRoute {
+	return CaddyRoute{
+		ID:       caddyRouteID(subdomain),
+		Host:     m.cfg.AppHost(subdomain),
+		Upstream: fmt.Sprintf("127.0.0.1:%d", hostPort),
+	}
 }
 
 func (m *Manager) insertPullingApp(ctx context.Context, in AttachRawOCIInput, tokenHash string) (string, int, error) {
@@ -537,13 +816,7 @@ func normalizeRawOCIInput(in AttachRawOCIInput) (AttachRawOCIInput, error) {
 		return AttachRawOCIInput{}, errors.New("database must be postgres or empty")
 	}
 
-	env := make(map[string]string, len(in.Env))
-	for k, v := range in.Env {
-		key := strings.TrimSpace(k)
-		if key != "" {
-			env[key] = v
-		}
-	}
+	env := normalizeEnv(in.Env)
 
 	volumes := make([]string, 0, len(in.Volumes))
 	for _, v := range in.Volumes {
@@ -563,6 +836,17 @@ func normalizeRawOCIInput(in AttachRawOCIInput) (AttachRawOCIInput, error) {
 		Env:           env,
 		Volumes:       volumes,
 	}, nil
+}
+
+func normalizeEnv(in map[string]string) map[string]string {
+	env := make(map[string]string, len(in))
+	for k, v := range in {
+		key := strings.TrimSpace(k)
+		if key != "" {
+			env[key] = v
+		}
+	}
+	return env
 }
 
 func formatEnvSlice(env map[string]string) []string {

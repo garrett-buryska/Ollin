@@ -14,9 +14,38 @@ export type AttachedApp = {
   database_name?: string;
   database_user?: string;
   auth_mode: string;
+  env_config?: Record<string, string>;
   status: string;
   url: string;
 };
+
+type LiveStatus = {
+  state: string;
+  running: boolean;
+  exit_code: number;
+  started_at?: string;
+};
+
+function parseEnvText(text: string): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const line of text.split("\n")) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    const eq = trimmed.indexOf("=");
+    if (eq > 0) {
+      env[trimmed.slice(0, eq).trim()] = trimmed.slice(eq + 1);
+    }
+  }
+  return env;
+}
+
+function formatEnvText(env?: Record<string, string>): string {
+  if (!env) return "";
+  return Object.entries(env)
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([k, v]) => `${k}=${v}`)
+    .join("\n");
+}
 
 type AppsAdminProps = {
   onBack: () => void;
@@ -37,6 +66,15 @@ export function AppsAdmin({ onBack }: AppsAdminProps) {
   const [detachingAppId, setDetachingAppId] = useState<string | null>(null);
   const [deleteDataOnDetach, setDeleteDataOnDetach] = useState(false);
   const [detaching, setDetaching] = useState(false);
+  const [busyAppId, setBusyAppId] = useState<string | null>(null);
+  const [editingEnvAppId, setEditingEnvAppId] = useState<string | null>(null);
+  const [editingEnvText, setEditingEnvText] = useState("");
+  const [logsAppId, setLogsAppId] = useState<string | null>(null);
+  const [logsText, setLogsText] = useState("");
+  const [liveStatus, setLiveStatus] = useState<LiveStatus | null>(null);
+  const [logsLoading, setLogsLoading] = useState(false);
+  const [reconciling, setReconciling] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -65,15 +103,7 @@ export function AppsAdmin({ onBack }: AppsAdminProps) {
     setSubmitting(true);
 
     const parsedPort = Number.parseInt(containerPort, 10);
-    const env: Record<string, string> = {};
-    for (const line of envText.split("\n")) {
-      const trimmed = line.trim();
-      if (!trimmed) continue;
-      const eq = trimmed.indexOf("=");
-      if (eq > 0) {
-        env[trimmed.slice(0, eq).trim()] = trimmed.slice(eq + 1);
-      }
-    }
+    const env = parseEnvText(envText);
     const volumes = volumesText
       .split("\n")
       .map((line) => line.trim())
@@ -145,6 +175,109 @@ export function AppsAdmin({ onBack }: AppsAdminProps) {
       setError("Unable to reach server");
     } finally {
       setDetaching(false);
+    }
+  }
+
+  async function handleLifecycleAction(appId: string, action: "start" | "stop" | "restart" | "update") {
+    setError(null);
+    setNotice(null);
+    setBusyAppId(appId);
+    try {
+      const res = await fetch(`/api/admin/apps/${encodeURIComponent(appId)}/${action}`, {
+        method: "POST",
+        credentials: "same-origin",
+      });
+      const body = (await res.json().catch(() => ({}))) as { app?: AttachedApp; error?: string };
+      if (!res.ok || !body.app) {
+        setError(body.error ?? `Failed to ${action} App`);
+        return;
+      }
+      setApps((prev) => prev.map((item) => (item.id === appId ? body.app! : item)));
+    } catch {
+      setError("Unable to reach server");
+    } finally {
+      setBusyAppId(null);
+    }
+  }
+
+  function openEnvEditor(app: AttachedApp) {
+    setEditingEnvAppId(app.id);
+    setEditingEnvText(formatEnvText(app.env_config));
+    setLogsAppId(null);
+  }
+
+  async function handleSaveEnv(appId: string) {
+    setError(null);
+    setNotice(null);
+    setBusyAppId(appId);
+    try {
+      const res = await fetch(`/api/admin/apps/${encodeURIComponent(appId)}/env`, {
+        method: "PUT",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ env: parseEnvText(editingEnvText) }),
+      });
+      const body = (await res.json().catch(() => ({}))) as { app?: AttachedApp; error?: string };
+      if (!res.ok || !body.app) {
+        setError(body.error ?? "Failed to update environment variables");
+        return;
+      }
+      setApps((prev) => prev.map((item) => (item.id === appId ? body.app! : item)));
+      setEditingEnvAppId(null);
+    } catch {
+      setError("Unable to reach server");
+    } finally {
+      setBusyAppId(null);
+    }
+  }
+
+  async function fetchLogsAndStatus(appId: string) {
+    setLogsAppId(appId);
+    setEditingEnvAppId(null);
+    setLogsLoading(true);
+    setError(null);
+    try {
+      const [statusRes, logsRes] = await Promise.all([
+        fetch(`/api/admin/apps/${encodeURIComponent(appId)}/status`, { credentials: "same-origin" }),
+        fetch(`/api/admin/apps/${encodeURIComponent(appId)}/logs?tail=200`, { credentials: "same-origin" }),
+      ]);
+      if (statusRes.ok) {
+        const statusBody = (await statusRes.json().catch(() => ({}))) as { status?: LiveStatus };
+        setLiveStatus(statusBody.status ?? null);
+      }
+      if (logsRes.ok) {
+        const logsBody = (await logsRes.json().catch(() => ({}))) as { logs?: string };
+        setLogsText(logsBody.logs ?? "");
+      } else {
+        const errBody = (await logsRes.json().catch(() => ({}))) as { error?: string };
+        setError(errBody.error ?? "Failed to load App logs");
+      }
+    } catch {
+      setError("Unable to reach server");
+    } finally {
+      setLogsLoading(false);
+    }
+  }
+
+  async function handleReconcileRoutes() {
+    setError(null);
+    setNotice(null);
+    setReconciling(true);
+    try {
+      const res = await fetch("/api/admin/apps/reconcile", {
+        method: "POST",
+        credentials: "same-origin",
+      });
+      const body = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok) {
+        setError(body.error ?? "Failed to reconcile routes");
+        return;
+      }
+      setNotice("Routes reconciled.");
+    } catch {
+      setError("Unable to reach server");
+    } finally {
+      setReconciling(false);
     }
   }
 
@@ -290,7 +423,20 @@ export function AppsAdmin({ onBack }: AppsAdminProps) {
       </section>
 
       <section className="rounded-2xl border border-stone-200 bg-white p-6 shadow-sm">
-        <h2 className="text-lg font-medium text-stone-900">Installed Apps</h2>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h2 className="text-lg font-medium text-stone-900">Installed Apps</h2>
+          <button
+            type="button"
+            disabled={reconciling}
+            onClick={handleReconcileRoutes}
+            className="rounded-lg border border-stone-300 px-3 py-1.5 text-xs font-medium text-stone-700 hover:bg-stone-100 disabled:opacity-50"
+          >
+            {reconciling ? "Reconciling…" : "Reconcile Routes"}
+          </button>
+        </div>
+        {notice && (
+          <p className="mt-3 rounded-lg bg-emerald-50 px-3 py-2 text-sm text-emerald-800">{notice}</p>
+        )}
         {loading ? (
           <p className="mt-3 text-sm text-stone-500">Loading installed Apps…</p>
         ) : apps.length === 0 ? (
@@ -298,66 +444,198 @@ export function AppsAdmin({ onBack }: AppsAdminProps) {
         ) : (
           <ul className="mt-4 divide-y divide-stone-200">
             {apps.map((app) => (
-              <li key={app.id} className="flex flex-wrap items-center justify-between gap-4 py-4">
-                <div>
-                  <div className="flex items-center gap-2">
-                    <span className="font-medium text-stone-900">{app.name}</span>
-                    <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-xs font-medium text-emerald-700">
-                      {app.status}
-                    </span>
+              <li key={app.id} className="py-4">
+                <div className="flex flex-wrap items-center justify-between gap-4">
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <span className="font-medium text-stone-900">{app.name}</span>
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-xs font-medium ${
+                          app.status === "running"
+                            ? "bg-emerald-50 text-emerald-700"
+                            : "bg-stone-100 text-stone-700"
+                        }`}
+                      >
+                        {app.status}
+                      </span>
+                    </div>
+                    <p className="mt-0.5 text-xs text-stone-500">
+                      {app.image} · {app.subdomain} (127.0.0.1:{app.host_port} → {app.container_port}) · {app.auth_mode}
+                      {app.database_name ? ` · db: ${app.database_name}` : ""}
+                    </p>
                   </div>
-                  <p className="mt-0.5 text-xs text-stone-500">
-                    {app.image} · {app.subdomain} (127.0.0.1:{app.host_port} → {app.container_port}) · {app.auth_mode}
-                    {app.database_name ? ` · db: ${app.database_name}` : ""}
-                  </p>
-                </div>
-                <div className="flex items-center gap-2">
-                  <a
-                    href={app.url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="rounded-lg border border-stone-300 px-3 py-1.5 text-sm font-medium text-stone-700 hover:bg-stone-100"
-                  >
-                    Open
-                  </a>
-                  {detachingAppId === app.id ? (
-                    <div className="flex flex-wrap items-center gap-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2">
-                      <label className="inline-flex items-center gap-1.5 text-xs font-medium text-red-900">
-                        <input
-                          type="checkbox"
-                          checked={deleteDataOnDetach}
-                          onChange={(e) => setDeleteDataOnDetach(e.target.checked)}
-                          className="h-3.5 w-3.5 rounded border-red-300 text-red-700 focus:ring-red-700"
-                        />
-                        Also delete all app data
-                      </label>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <a
+                      href={app.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="rounded-lg border border-stone-300 px-3 py-1.5 text-sm font-medium text-stone-700 hover:bg-stone-100"
+                    >
+                      Open
+                    </a>
+                    {app.status === "running" ? (
+                      <>
+                        <button
+                          type="button"
+                          disabled={busyAppId === app.id}
+                          onClick={() => handleLifecycleAction(app.id, "stop")}
+                          className="rounded-lg border border-stone-300 px-3 py-1.5 text-sm font-medium text-stone-700 hover:bg-stone-100 disabled:opacity-50"
+                        >
+                          Stop
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busyAppId === app.id}
+                          onClick={() => handleLifecycleAction(app.id, "restart")}
+                          className="rounded-lg border border-stone-300 px-3 py-1.5 text-sm font-medium text-stone-700 hover:bg-stone-100 disabled:opacity-50"
+                        >
+                          Restart
+                        </button>
+                      </>
+                    ) : (
                       <button
                         type="button"
-                        disabled={detaching}
-                        onClick={() => handleDetach(app.id)}
-                        className="rounded-md bg-red-700 px-2.5 py-1 text-xs font-medium text-white hover:bg-red-800 disabled:opacity-50"
+                        disabled={busyAppId === app.id}
+                        onClick={() => handleLifecycleAction(app.id, "start")}
+                        className="rounded-lg border border-stone-300 px-3 py-1.5 text-sm font-medium text-stone-700 hover:bg-stone-100 disabled:opacity-50"
                       >
-                        {detaching ? "Detaching…" : "Confirm Detach"}
+                        Start
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      disabled={busyAppId === app.id}
+                      onClick={() => handleLifecycleAction(app.id, "update")}
+                      className="rounded-lg border border-stone-300 px-3 py-1.5 text-sm font-medium text-stone-700 hover:bg-stone-100 disabled:opacity-50"
+                    >
+                      Update
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        editingEnvAppId === app.id ? setEditingEnvAppId(null) : openEnvEditor(app)
+                      }
+                      className="rounded-lg border border-stone-300 px-3 py-1.5 text-sm font-medium text-stone-700 hover:bg-stone-100"
+                    >
+                      Env
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        logsAppId === app.id ? setLogsAppId(null) : fetchLogsAndStatus(app.id)
+                      }
+                      className="rounded-lg border border-stone-300 px-3 py-1.5 text-sm font-medium text-stone-700 hover:bg-stone-100"
+                    >
+                      Logs
+                    </button>
+                    {detachingAppId === app.id ? (
+                      <div className="flex flex-wrap items-center gap-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2">
+                        <label className="inline-flex items-center gap-1.5 text-xs font-medium text-red-900">
+                          <input
+                            type="checkbox"
+                            checked={deleteDataOnDetach}
+                            onChange={(e) => setDeleteDataOnDetach(e.target.checked)}
+                            className="h-3.5 w-3.5 rounded border-red-300 text-red-700 focus:ring-red-700"
+                          />
+                          Also delete all app data
+                        </label>
+                        <button
+                          type="button"
+                          disabled={detaching}
+                          onClick={() => handleDetach(app.id)}
+                          className="rounded-md bg-red-700 px-2.5 py-1 text-xs font-medium text-white hover:bg-red-800 disabled:opacity-50"
+                        >
+                          {detaching ? "Detaching…" : "Confirm Detach"}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={detaching}
+                          onClick={closeDetachConfirm}
+                          className="rounded-md border border-stone-300 bg-white px-2.5 py-1 text-xs font-medium text-stone-700 hover:bg-stone-100"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => openDetachConfirm(app.id)}
+                        className="rounded-lg border border-red-300 px-3 py-1.5 text-sm font-medium text-red-700 hover:bg-red-50"
+                      >
+                        Detach
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {editingEnvAppId === app.id && (
+                  <div className="mt-4 rounded-xl border border-stone-200 bg-stone-50 p-4">
+                    <label
+                      htmlFor={`edit-env-${app.id}`}
+                      className="block text-xs font-medium text-stone-700"
+                    >
+                      Edit Environment Variables (KEY=VALUE per line)
+                    </label>
+                    <textarea
+                      id={`edit-env-${app.id}`}
+                      rows={4}
+                      value={editingEnvText}
+                      onChange={(e) => setEditingEnvText(e.target.value)}
+                      className="mt-1 block w-full rounded-lg border border-stone-300 bg-white px-3 py-2 font-mono text-xs text-stone-900 focus:border-stone-900 focus:outline-none"
+                    />
+                    <div className="mt-2 flex items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={busyAppId === app.id}
+                        onClick={() => handleSaveEnv(app.id)}
+                        className="rounded-lg bg-stone-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-stone-800 disabled:opacity-50"
+                      >
+                        Save Env
                       </button>
                       <button
                         type="button"
-                        disabled={detaching}
-                        onClick={closeDetachConfirm}
-                        className="rounded-md border border-stone-300 bg-white px-2.5 py-1 text-xs font-medium text-stone-700 hover:bg-stone-100"
+                        onClick={() => setEditingEnvAppId(null)}
+                        className="rounded-lg border border-stone-300 bg-white px-3 py-1.5 text-xs font-medium text-stone-700 hover:bg-stone-100"
                       >
                         Cancel
                       </button>
                     </div>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => openDetachConfirm(app.id)}
-                      className="rounded-lg border border-red-300 px-3 py-1.5 text-sm font-medium text-red-700 hover:bg-red-50"
-                    >
-                      Detach
-                    </button>
-                  )}
-                </div>
+                  </div>
+                )}
+
+                {logsAppId === app.id && (
+                  <div className="mt-4 rounded-xl border border-stone-200 bg-stone-950 p-4 text-stone-100">
+                    <div className="flex items-center justify-between gap-2 text-xs text-stone-300">
+                      <span>
+                        Container status:{" "}
+                        <strong className="text-white">
+                          {liveStatus ? liveStatus.state : app.status}
+                        </strong>
+                        {liveStatus?.started_at ? ` · started ${liveStatus.started_at}` : ""}
+                      </span>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={logsLoading}
+                          onClick={() => fetchLogsAndStatus(app.id)}
+                          className="rounded border border-stone-700 px-2 py-0.5 text-xs text-stone-200 hover:bg-stone-800"
+                        >
+                          Refresh
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setLogsAppId(null)}
+                          className="rounded border border-stone-700 px-2 py-0.5 text-xs text-stone-200 hover:bg-stone-800"
+                        >
+                          Close
+                        </button>
+                      </div>
+                    </div>
+                    <pre className="mt-2 max-h-64 overflow-auto whitespace-pre-wrap font-mono text-xs text-stone-200">
+                      {logsLoading ? "Loading logs…" : logsText || "(no logs)"}
+                    </pre>
+                  </div>
+                )}
               </li>
             ))}
           </ul>

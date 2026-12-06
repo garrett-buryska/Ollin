@@ -118,6 +118,65 @@ func TestHTTPDockerClientPullStreamError(t *testing.T) {
 	}
 }
 
+func TestHTTPDockerClientRestartInspectLogs(t *testing.T) {
+	var requests []string
+
+	// Build a multiplexed Docker log stream: [stream_type, 0, 0, 0, len_be_32] + payload.
+	line1 := []byte("hello stdout\n")
+	line2 := []byte("hello stderr\n")
+	var logStream []byte
+	logStream = append(logStream, 1, 0, 0, 0, 0, 0, 0, byte(len(line1)))
+	logStream = append(logStream, line1...)
+	logStream = append(logStream, 2, 0, 0, 0, 0, 0, 0, byte(len(line2)))
+	logStream = append(logStream, line2...)
+
+	httpClient := handlerClient(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests = append(requests, r.Method+" "+r.URL.RequestURI())
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/containers/ctr-1/restart":
+			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodGet && r.URL.Path == "/containers/ctr-1/json":
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"State":{"Status":"running","Running":true,"ExitCode":0,"StartedAt":"2026-12-06T00:00:00Z"}}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/containers/ctr-1/logs":
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(logStream)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+
+	client := apps.NewHTTPDockerClientWithHTTP(httpClient, "http://docker.local")
+	ctx := context.Background()
+
+	if err := client.RestartContainer(ctx, "ctr-1"); err != nil {
+		t.Fatalf("RestartContainer: %v", err)
+	}
+
+	status, err := client.InspectContainer(ctx, "ctr-1")
+	if err != nil {
+		t.Fatalf("InspectContainer: %v", err)
+	}
+	if status.State != "running" || !status.Running || status.ExitCode != 0 || status.StartedAt != "2026-12-06T00:00:00Z" {
+		t.Fatalf("status = %+v", status)
+	}
+
+	logs, err := client.ContainerLogs(ctx, "ctr-1", 50)
+	if err != nil {
+		t.Fatalf("ContainerLogs: %v", err)
+	}
+	if logs != "hello stdout\nhello stderr\n" {
+		t.Fatalf("logs = %q, want %q", logs, "hello stdout\nhello stderr\n")
+	}
+
+	if len(requests) != 3 {
+		t.Fatalf("requests = %v, want 3 calls", requests)
+	}
+	if !strings.Contains(requests[2], "tail=50") {
+		t.Fatalf("logs request = %q, expected tail=50", requests[2])
+	}
+}
+
 func TestHTTPCaddyClientUpsertIdempotent(t *testing.T) {
 	exists := false
 	var lastRoute map[string]any

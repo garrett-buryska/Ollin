@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -24,12 +25,23 @@ type ContainerSpec struct {
 	Binds         []string
 }
 
+// ContainerStatus describes the live runtime state of a Docker container.
+type ContainerStatus struct {
+	State     string `json:"state"`
+	Running   bool   `json:"running"`
+	ExitCode  int    `json:"exit_code"`
+	StartedAt string `json:"started_at,omitempty"`
+}
+
 // DockerClient abstracts Docker Engine container lifecycle operations.
 type DockerClient interface {
 	PullImage(ctx context.Context, image string) error
 	CreateContainer(ctx context.Context, spec ContainerSpec) (string, error)
 	StartContainer(ctx context.Context, containerID string) error
 	StopContainer(ctx context.Context, containerID string) error
+	RestartContainer(ctx context.Context, containerID string) error
+	InspectContainer(ctx context.Context, containerID string) (ContainerStatus, error)
+	ContainerLogs(ctx context.Context, containerID string, tail int) (string, error)
 	RemoveContainer(ctx context.Context, containerID string) error
 	RemoveVolume(ctx context.Context, volumeName string) error
 }
@@ -168,6 +180,98 @@ func (c *HTTPDockerClient) StartContainer(ctx context.Context, containerID strin
 // StopContainer stops a running Docker container, ignoring 404/304.
 func (c *HTTPDockerClient) StopContainer(ctx context.Context, containerID string) error {
 	return c.postAction(ctx, "/containers/"+url.PathEscape(containerID)+"/stop", "stop")
+}
+
+// RestartContainer restarts a Docker container.
+func (c *HTTPDockerClient) RestartContainer(ctx context.Context, containerID string) error {
+	return c.postAction(ctx, "/containers/"+url.PathEscape(containerID)+"/restart", "restart")
+}
+
+// InspectContainer fetches live runtime status for a Docker container.
+func (c *HTTPDockerClient) InspectContainer(ctx context.Context, containerID string) (ContainerStatus, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/containers/"+url.PathEscape(containerID)+"/json", nil)
+	if err != nil {
+		return ContainerStatus{}, err
+	}
+	resp, err := c.client.Do(req)
+	if err != nil {
+		return ContainerStatus{}, fmt.Errorf("docker inspect container: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	if resp.StatusCode == http.StatusNotFound {
+		return ContainerStatus{State: "missing", Running: false}, nil
+	}
+	if resp.StatusCode >= 400 {
+		return ContainerStatus{}, fmt.Errorf("docker inspect container: status %d: %s", resp.StatusCode, readErrorBody(resp.Body))
+	}
+
+	var raw struct {
+		State struct {
+			Status    string `json:"Status"`
+			Running   bool   `json:"Running"`
+			ExitCode  int    `json:"ExitCode"`
+			StartedAt string `json:"StartedAt"`
+		} `json:"State"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&raw); err != nil {
+		return ContainerStatus{}, fmt.Errorf("docker inspect container: invalid response: %w", err)
+	}
+	return ContainerStatus{
+		State:     raw.State.Status,
+		Running:   raw.State.Running,
+		ExitCode:  raw.State.ExitCode,
+		StartedAt: raw.State.StartedAt,
+	}, nil
+}
+
+// ContainerLogs fetches the trailing stdout/stderr logs for a Docker container.
+func (c *HTTPDockerClient) ContainerLogs(ctx context.Context, containerID string, tail int) (string, error) {
+	if tail <= 0 {
+		tail = 200
+	}
+	endpoint := fmt.Sprintf("%s/containers/%s/logs?stdout=1&stderr=1&tail=%d", c.baseURL, url.PathEscape(containerID), tail)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return "", err
+	}
+	resp, err := c.client.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("docker container logs: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	if resp.StatusCode >= 400 {
+		return "", fmt.Errorf("docker container logs: status %d: %s", resp.StatusCode, readErrorBody(resp.Body))
+	}
+
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return "", fmt.Errorf("docker container logs: %w", err)
+	}
+	return decodeDockerLogs(raw), nil
+}
+
+func decodeDockerLogs(raw []byte) string {
+	var out bytes.Buffer
+	pos := 0
+	for pos+8 <= len(raw) {
+		streamType := raw[pos]
+		if (streamType != 1 && streamType != 2 && streamType != 0) || raw[pos+1] != 0 || raw[pos+2] != 0 || raw[pos+3] != 0 {
+			return string(raw)
+		}
+		frameLen := int(binary.BigEndian.Uint32(raw[pos+4 : pos+8]))
+		pos += 8
+		if frameLen < 0 || pos+frameLen > len(raw) {
+			return string(raw)
+		}
+		out.Write(raw[pos : pos+frameLen])
+		pos += frameLen
+	}
+	if pos != len(raw) {
+		return string(raw)
+	}
+	return out.String()
 }
 
 // RemoveContainer force-removes a Docker container, ignoring 404.

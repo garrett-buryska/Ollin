@@ -24,8 +24,11 @@ type fakeDockerClient struct {
 	createdSpecs   []apps.ContainerSpec
 	startedIDs     []string
 	stoppedIDs     []string
+	restartedIDs   []string
 	removedIDs     []string
 	removedVolumes []string
+	inspectStatus  apps.ContainerStatus
+	logsOutput     string
 	pullErr        error
 	createErr      error
 	startErr       error
@@ -54,6 +57,22 @@ func (f *fakeDockerClient) StartContainer(_ context.Context, containerID string)
 func (f *fakeDockerClient) StopContainer(_ context.Context, containerID string) error {
 	f.stoppedIDs = append(f.stoppedIDs, containerID)
 	return nil
+}
+
+func (f *fakeDockerClient) RestartContainer(_ context.Context, containerID string) error {
+	f.restartedIDs = append(f.restartedIDs, containerID)
+	return nil
+}
+
+func (f *fakeDockerClient) InspectContainer(_ context.Context, _ string) (apps.ContainerStatus, error) {
+	if f.inspectStatus.State == "" {
+		return apps.ContainerStatus{State: "running", Running: true}, nil
+	}
+	return f.inspectStatus, nil
+}
+
+func (f *fakeDockerClient) ContainerLogs(_ context.Context, _ string, _ int) (string, error) {
+	return f.logsOutput, nil
 }
 
 func (f *fakeDockerClient) RemoveContainer(_ context.Context, containerID string) error {
@@ -561,6 +580,399 @@ func TestDetachAppPreservesDataByDefaultAndDeletesWhenRequested(t *testing.T) {
 	}
 	if !strings.Contains(auditRec.Body.String(), "admin.app.detach") {
 		t.Fatalf("expected admin.app.detach audit entry in %s", auditRec.Body.String())
+	}
+}
+
+func TestAppLifecycleStartStopRestart(t *testing.T) {
+	docker := &fakeDockerClient{}
+	caddy := &fakeCaddyClient{}
+	handler, pool, _ := setupTestAppsServer(t, docker, caddy)
+
+	_, _, adminCookie := enrollAdminTOTP(t, handler)
+	memberCookie := createAndLoginMember(t, handler, pool, adminCookie, "alice", "member-pass-1234")
+
+	attachRec := postJSONWithCookie(t, handler, "/api/admin/apps", map[string]any{
+		"name":           "Whoami",
+		"subdomain":      "whoami",
+		"image":          "traefik/whoami:v1.10",
+		"container_port": 80,
+	}, adminCookie)
+	if attachRec.Code != http.StatusCreated {
+		t.Fatalf("attach status = %d, body = %s", attachRec.Code, attachRec.Body.String())
+	}
+	var attached struct {
+		App apps.App `json:"app"`
+	}
+	_ = json.Unmarshal(attachRec.Body.Bytes(), &attached)
+
+	// Non-admin Member is forbidden from lifecycle actions.
+	for _, action := range []string{"stop", "start", "restart"} {
+		rec := postJSONWithCookie(t, handler, "/api/admin/apps/"+attached.App.ID+"/"+action, nil, memberCookie)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("member %s status = %d, want 403", action, rec.Code)
+		}
+	}
+
+	// Stop App.
+	stopRec := postJSONWithCookie(t, handler, "/api/admin/apps/"+attached.App.ID+"/stop", nil, adminCookie)
+	if stopRec.Code != http.StatusOK {
+		t.Fatalf("stop status = %d, body = %s", stopRec.Code, stopRec.Body.String())
+	}
+	var stopped struct {
+		App apps.App `json:"app"`
+	}
+	_ = json.Unmarshal(stopRec.Body.Bytes(), &stopped)
+	if stopped.App.Status != apps.StatusStopped {
+		t.Fatalf("stopped status = %q, want stopped", stopped.App.Status)
+	}
+	if len(docker.stoppedIDs) != 1 || docker.stoppedIDs[0] != attached.App.ContainerID {
+		t.Fatalf("stoppedIDs = %v, want [%s]", docker.stoppedIDs, attached.App.ContainerID)
+	}
+	if len(caddy.removed) != 1 || caddy.removed[0] != "ollin_app_whoami" {
+		t.Fatalf("caddy removed = %v, want [ollin_app_whoami]", caddy.removed)
+	}
+
+	// Stopped app is excluded from Member launcher.
+	launcherReq := httptest.NewRequest(http.MethodGet, "/api/apps", nil)
+	launcherReq.AddCookie(memberCookie)
+	launcherRec := httptest.NewRecorder()
+	handler.ServeHTTP(launcherRec, launcherReq)
+	if strings.Contains(launcherRec.Body.String(), "whoami") {
+		t.Fatalf("expected stopped app to be absent from launcher, got %s", launcherRec.Body.String())
+	}
+
+	// Start App.
+	startRec := postJSONWithCookie(t, handler, "/api/admin/apps/"+attached.App.ID+"/start", nil, adminCookie)
+	if startRec.Code != http.StatusOK {
+		t.Fatalf("start status = %d, body = %s", startRec.Code, startRec.Body.String())
+	}
+	var started struct {
+		App apps.App `json:"app"`
+	}
+	_ = json.Unmarshal(startRec.Body.Bytes(), &started)
+	if started.App.Status != apps.StatusRunning {
+		t.Fatalf("started status = %q, want running", started.App.Status)
+	}
+	if len(docker.startedIDs) != 2 || docker.startedIDs[1] != attached.App.ContainerID {
+		t.Fatalf("startedIDs = %v", docker.startedIDs)
+	}
+	if len(caddy.upserted) != 2 {
+		t.Fatalf("caddy upserted count = %d, want 2", len(caddy.upserted))
+	}
+
+	// Restart App.
+	restartRec := postJSONWithCookie(t, handler, "/api/admin/apps/"+attached.App.ID+"/restart", nil, adminCookie)
+	if restartRec.Code != http.StatusOK {
+		t.Fatalf("restart status = %d, body = %s", restartRec.Code, restartRec.Body.String())
+	}
+	var restarted struct {
+		App apps.App `json:"app"`
+	}
+	_ = json.Unmarshal(restartRec.Body.Bytes(), &restarted)
+	if restarted.App.Status != apps.StatusRunning {
+		t.Fatalf("restarted status = %q, want running", restarted.App.Status)
+	}
+	if len(docker.restartedIDs) != 1 || docker.restartedIDs[0] != attached.App.ContainerID {
+		t.Fatalf("restartedIDs = %v, want [%s]", docker.restartedIDs, attached.App.ContainerID)
+	}
+	if len(caddy.upserted) != 3 {
+		t.Fatalf("caddy upserted count = %d, want 3", len(caddy.upserted))
+	}
+
+	// Verify audit entries for stop, start, restart.
+	for _, action := range []string{"admin.app.stop", "admin.app.start", "admin.app.restart"} {
+		auditReq := httptest.NewRequest(http.MethodGet, "/api/audit?action="+action, nil)
+		auditReq.AddCookie(adminCookie)
+		auditRec := httptest.NewRecorder()
+		handler.ServeHTTP(auditRec, auditReq)
+		if auditRec.Code != http.StatusOK || !strings.Contains(auditRec.Body.String(), action) {
+			t.Fatalf("expected %s audit entry, got status=%d body=%s", action, auditRec.Code, auditRec.Body.String())
+		}
+	}
+}
+
+func TestAppUpdateRepullsAndPreservesData(t *testing.T) {
+	docker := &fakeDockerClient{}
+	caddy := &fakeCaddyClient{}
+	handler, _, _ := setupTestAppsServer(t, docker, caddy)
+
+	_, _, adminCookie := enrollAdminTOTP(t, handler)
+
+	attachRec := postJSONWithCookie(t, handler, "/api/admin/apps", map[string]any{
+		"name":           "Notes",
+		"subdomain":      "notes",
+		"image":          "ollin/notes:v1",
+		"container_port": 3000,
+		"database":       "postgres",
+		"env":            map[string]string{"NOTES_MODE": "family"},
+		"volumes":        []string{"notes_data:/data"},
+	}, adminCookie)
+	if attachRec.Code != http.StatusCreated {
+		t.Fatalf("attach status = %d, body = %s", attachRec.Code, attachRec.Body.String())
+	}
+	var attached struct {
+		App apps.App `json:"app"`
+	}
+	_ = json.Unmarshal(attachRec.Body.Bytes(), &attached)
+
+	// Extract initial DATABASE_URL and write data into the provisioned DB.
+	var dbURL string
+	for _, kv := range docker.createdSpecs[0].Env {
+		if strings.HasPrefix(kv, "DATABASE_URL=") {
+			dbURL = strings.TrimPrefix(kv, "DATABASE_URL=")
+		}
+	}
+	if dbURL == "" {
+		t.Fatal("expected DATABASE_URL in initial container env")
+	}
+	notesPool, err := pgxpool.New(context.Background(), dbURL)
+	if err != nil {
+		t.Fatalf("connect notes db: %v", err)
+	}
+	_, err = notesPool.Exec(context.Background(), `DROP TABLE IF EXISTS notes_update_test; CREATE TABLE notes_update_test (val TEXT); INSERT INTO notes_update_test VALUES ('persist-across-update');`)
+	notesPool.Close()
+	if err != nil {
+		t.Fatalf("seed notes db: %v", err)
+	}
+
+	// Trigger App update.
+	updateRec := postJSONWithCookie(t, handler, "/api/admin/apps/"+attached.App.ID+"/update", nil, adminCookie)
+	if updateRec.Code != http.StatusOK {
+		t.Fatalf("update status = %d, body = %s", updateRec.Code, updateRec.Body.String())
+	}
+	var updated struct {
+		App apps.App `json:"app"`
+	}
+	_ = json.Unmarshal(updateRec.Body.Bytes(), &updated)
+	if updated.App.Status != apps.StatusRunning {
+		t.Fatalf("updated status = %q, want running", updated.App.Status)
+	}
+
+	if len(docker.pulledImages) != 2 || docker.pulledImages[1] != "ollin/notes:v1" {
+		t.Fatalf("pulledImages = %v", docker.pulledImages)
+	}
+	if len(docker.stoppedIDs) != 1 || len(docker.removedIDs) != 1 {
+		t.Fatalf("expected old container stopped and removed; stopped=%v removed=%v", docker.stoppedIDs, docker.removedIDs)
+	}
+	if len(docker.removedVolumes) != 0 {
+		t.Fatalf("expected volumes preserved, got removedVolumes=%v", docker.removedVolumes)
+	}
+	if len(docker.createdSpecs) != 2 {
+		t.Fatalf("createdSpecs len = %d, want 2", len(docker.createdSpecs))
+	}
+	recreated := docker.createdSpecs[1]
+	if recreated.HostPort != attached.App.HostPort || len(recreated.Binds) != 1 || recreated.Binds[0] != "notes_data:/data" {
+		t.Fatalf("recreated spec = %+v", recreated)
+	}
+	if !strings.Contains(strings.Join(recreated.Env, "\n"), "NOTES_MODE=family") {
+		t.Fatalf("expected NOTES_MODE=family in recreated env: %v", recreated.Env)
+	}
+
+	// Verify DB data survived update and new DATABASE_URL works.
+	var newDBURL string
+	for _, kv := range recreated.Env {
+		if strings.HasPrefix(kv, "DATABASE_URL=") {
+			newDBURL = strings.TrimPrefix(kv, "DATABASE_URL=")
+		}
+	}
+	notesPool2, err := pgxpool.New(context.Background(), newDBURL)
+	if err != nil {
+		t.Fatalf("reconnect notes db: %v", err)
+	}
+	var val string
+	err = notesPool2.QueryRow(context.Background(), `SELECT val FROM notes_update_test`).Scan(&val)
+	notesPool2.Close()
+	if err != nil || val != "persist-across-update" {
+		t.Fatalf("expected 'persist-across-update', got %q (err=%v)", val, err)
+	}
+
+	// Verify admin.app.update audit entry.
+	auditReq := httptest.NewRequest(http.MethodGet, "/api/audit?action=admin.app.update", nil)
+	auditReq.AddCookie(adminCookie)
+	auditRec := httptest.NewRecorder()
+	handler.ServeHTTP(auditRec, auditReq)
+	if auditRec.Code != http.StatusOK || !strings.Contains(auditRec.Body.String(), "admin.app.update") {
+		t.Fatalf("expected admin.app.update audit entry, got status=%d body=%s", auditRec.Code, auditRec.Body.String())
+	}
+}
+
+func TestAppUpdateEnvConfig(t *testing.T) {
+	docker := &fakeDockerClient{}
+	caddy := &fakeCaddyClient{}
+	handler, pool, _ := setupTestAppsServer(t, docker, caddy)
+
+	_, _, adminCookie := enrollAdminTOTP(t, handler)
+	memberCookie := createAndLoginMember(t, handler, pool, adminCookie, "alice", "member-pass-1234")
+
+	attachRec := postJSONWithCookie(t, handler, "/api/admin/apps", map[string]any{
+		"name":           "Whoami",
+		"subdomain":      "whoami",
+		"image":          "traefik/whoami:v1.10",
+		"container_port": 80,
+		"env":            map[string]string{"FOO": "old", "REMOVE_ME": "gone"},
+	}, adminCookie)
+	if attachRec.Code != http.StatusCreated {
+		t.Fatalf("attach status = %d, body = %s", attachRec.Code, attachRec.Body.String())
+	}
+	var attached struct {
+		App apps.App `json:"app"`
+	}
+	_ = json.Unmarshal(attachRec.Body.Bytes(), &attached)
+
+	putJSON := func(path string, payload any, cookie *http.Cookie) *httptest.ResponseRecorder {
+		b, _ := json.Marshal(payload)
+		req := httptest.NewRequest(http.MethodPut, path, bytes.NewReader(b))
+		req.Header.Set("Content-Type", "application/json")
+		req.AddCookie(cookie)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// Non-admin Member is forbidden.
+	memberRec := putJSON("/api/admin/apps/"+attached.App.ID+"/env", map[string]any{
+		"env": map[string]string{"FOO": "hacked"},
+	}, memberCookie)
+	if memberRec.Code != http.StatusForbidden {
+		t.Fatalf("member env update status = %d, want 403", memberRec.Code)
+	}
+
+	// Admin updates env config.
+	envRec := putJSON("/api/admin/apps/"+attached.App.ID+"/env", map[string]any{
+		"env": map[string]string{"FOO": "new", "ADDED": "secret-val"},
+	}, adminCookie)
+	if envRec.Code != http.StatusOK {
+		t.Fatalf("env update status = %d, body = %s", envRec.Code, envRec.Body.String())
+	}
+	var updated struct {
+		App apps.App `json:"app"`
+	}
+	_ = json.Unmarshal(envRec.Body.Bytes(), &updated)
+	if updated.App.EnvConfig["FOO"] != "new" || updated.App.EnvConfig["ADDED"] != "secret-val" {
+		t.Fatalf("updated env_config = %v", updated.App.EnvConfig)
+	}
+	if _, exists := updated.App.EnvConfig["REMOVE_ME"]; exists {
+		t.Fatalf("expected REMOVE_ME to be removed, got %v", updated.App.EnvConfig)
+	}
+
+	if len(docker.createdSpecs) != 2 {
+		t.Fatalf("createdSpecs len = %d, want 2", len(docker.createdSpecs))
+	}
+	joinedEnv := strings.Join(docker.createdSpecs[1].Env, "\n")
+	if !strings.Contains(joinedEnv, "FOO=new") || !strings.Contains(joinedEnv, "ADDED=secret-val") || strings.Contains(joinedEnv, "REMOVE_ME") {
+		t.Fatalf("recreated env = %v", docker.createdSpecs[1].Env)
+	}
+
+	// Verify admin.app.env_update audit entry (and secret value is not logged).
+	auditReq := httptest.NewRequest(http.MethodGet, "/api/audit?action=admin.app.env_update", nil)
+	auditReq.AddCookie(adminCookie)
+	auditRec := httptest.NewRecorder()
+	handler.ServeHTTP(auditRec, auditReq)
+	if auditRec.Code != http.StatusOK || !strings.Contains(auditRec.Body.String(), "admin.app.env_update") {
+		t.Fatalf("expected admin.app.env_update audit entry, got status=%d body=%s", auditRec.Code, auditRec.Body.String())
+	}
+	if strings.Contains(auditRec.Body.String(), "secret-val") {
+		t.Fatalf("audit entry should not leak env values: %s", auditRec.Body.String())
+	}
+}
+
+func TestAppStatusLogsAndManualReconcile(t *testing.T) {
+	docker := &fakeDockerClient{
+		inspectStatus: apps.ContainerStatus{
+			State:     "running",
+			Running:   true,
+			ExitCode:  0,
+			StartedAt: "2026-12-06T01:00:00Z",
+		},
+		logsOutput: "listening on :80\nGET / 200\n",
+	}
+	caddy := &fakeCaddyClient{}
+	handler, pool, _ := setupTestAppsServer(t, docker, caddy)
+
+	_, _, adminCookie := enrollAdminTOTP(t, handler)
+	memberCookie := createAndLoginMember(t, handler, pool, adminCookie, "alice", "member-pass-1234")
+
+	attachRec := postJSONWithCookie(t, handler, "/api/admin/apps", map[string]any{
+		"name":           "Whoami",
+		"subdomain":      "whoami",
+		"image":          "traefik/whoami:v1.10",
+		"container_port": 80,
+	}, adminCookie)
+	if attachRec.Code != http.StatusCreated {
+		t.Fatalf("attach status = %d, body = %s", attachRec.Code, attachRec.Body.String())
+	}
+	var attached struct {
+		App apps.App `json:"app"`
+	}
+	_ = json.Unmarshal(attachRec.Body.Bytes(), &attached)
+
+	// Non-admin Member is forbidden.
+	for _, tc := range []struct {
+		method string
+		path   string
+	}{
+		{http.MethodGet, "/api/admin/apps/" + attached.App.ID + "/status"},
+		{http.MethodGet, "/api/admin/apps/" + attached.App.ID + "/logs"},
+		{http.MethodPost, "/api/admin/apps/reconcile"},
+	} {
+		req := httptest.NewRequest(tc.method, tc.path, nil)
+		req.AddCookie(memberCookie)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("member %s %s status = %d, want 403", tc.method, tc.path, rec.Code)
+		}
+	}
+
+	// Inspect live status.
+	statusReq := httptest.NewRequest(http.MethodGet, "/api/admin/apps/"+attached.App.ID+"/status", nil)
+	statusReq.AddCookie(adminCookie)
+	statusRec := httptest.NewRecorder()
+	handler.ServeHTTP(statusRec, statusReq)
+	if statusRec.Code != http.StatusOK {
+		t.Fatalf("status endpoint code = %d, body = %s", statusRec.Code, statusRec.Body.String())
+	}
+	var statusResp struct {
+		Status apps.ContainerStatus `json:"status"`
+	}
+	_ = json.Unmarshal(statusRec.Body.Bytes(), &statusResp)
+	if statusResp.Status.State != "running" || !statusResp.Status.Running || statusResp.Status.StartedAt != "2026-12-06T01:00:00Z" {
+		t.Fatalf("statusResp = %+v", statusResp)
+	}
+
+	// Fetch container logs.
+	logsReq := httptest.NewRequest(http.MethodGet, "/api/admin/apps/"+attached.App.ID+"/logs?tail=100", nil)
+	logsReq.AddCookie(adminCookie)
+	logsRec := httptest.NewRecorder()
+	handler.ServeHTTP(logsRec, logsReq)
+	if logsRec.Code != http.StatusOK {
+		t.Fatalf("logs endpoint code = %d, body = %s", logsRec.Code, logsRec.Body.String())
+	}
+	var logsResp struct {
+		Logs string `json:"logs"`
+	}
+	_ = json.Unmarshal(logsRec.Body.Bytes(), &logsResp)
+	if logsResp.Logs != "listening on :80\nGET / 200\n" {
+		t.Fatalf("logsResp.Logs = %q", logsResp.Logs)
+	}
+
+	// Manual Caddy route reconciliation.
+	caddy.upserted = nil
+	reconcileRec := postJSONWithCookie(t, handler, "/api/admin/apps/reconcile", nil, adminCookie)
+	if reconcileRec.Code != http.StatusOK {
+		t.Fatalf("reconcile status = %d, body = %s", reconcileRec.Code, reconcileRec.Body.String())
+	}
+	if len(caddy.upserted) != 1 || caddy.upserted[0].Host != "whoami.example.com" {
+		t.Fatalf("caddy upserted after reconcile = %+v", caddy.upserted)
+	}
+
+	// Verify admin.app.reconcile audit entry.
+	auditReq := httptest.NewRequest(http.MethodGet, "/api/audit?action=admin.app.reconcile", nil)
+	auditReq.AddCookie(adminCookie)
+	auditRec := httptest.NewRecorder()
+	handler.ServeHTTP(auditRec, auditReq)
+	if auditRec.Code != http.StatusOK || !strings.Contains(auditRec.Body.String(), "admin.app.reconcile") {
+		t.Fatalf("expected admin.app.reconcile audit entry, got status=%d body=%s", auditRec.Code, auditRec.Body.String())
 	}
 }
 

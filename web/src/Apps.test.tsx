@@ -247,4 +247,106 @@ describe("Apps Admin & Member Launcher", () => {
     expect(deleteCall).toBeDefined();
     expect(JSON.parse(String(deleteCall?.[1]?.body))).toEqual({ delete_data: true });
   });
+
+  it("allows an Admin to start, stop, restart, update, edit env, inspect logs/status, and reconcile routes", async () => {
+    const runningApp = {
+      id: "app-1",
+      slug: "whoami",
+      subdomain: "whoami",
+      name: "Whoami",
+      image: "traefik/whoami:latest",
+      source_type: "oci",
+      host_port: 8081,
+      container_port: 80,
+      auth_mode: "proxy_only",
+      env_config: { FOO: "bar" },
+      status: "running",
+      url: "https://whoami.example.com",
+    };
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url === "/api/auth/me") {
+        return new Response(
+          JSON.stringify({ member: { id: "m-1", username: "admin", role: "admin" }, status: "authenticated" }),
+          { status: 200 },
+        );
+      }
+      if (url === "/api/apps") {
+        return new Response(JSON.stringify({ apps: [] }), { status: 200 });
+      }
+      if (url === "/api/admin/apps" && (!init?.method || init.method === "GET")) {
+        return new Response(JSON.stringify({ apps: [runningApp] }), { status: 200 });
+      }
+      if (url === "/api/admin/apps/app-1/stop" && init?.method === "POST") {
+        return new Response(JSON.stringify({ app: { ...runningApp, status: "stopped" } }), { status: 200 });
+      }
+      if (url === "/api/admin/apps/app-1/start" && init?.method === "POST") {
+        return new Response(JSON.stringify({ app: { ...runningApp, status: "running" } }), { status: 200 });
+      }
+      if (url === "/api/admin/apps/app-1/restart" && init?.method === "POST") {
+        return new Response(JSON.stringify({ app: { ...runningApp, status: "running" } }), { status: 200 });
+      }
+      if (url === "/api/admin/apps/app-1/update" && init?.method === "POST") {
+        return new Response(JSON.stringify({ app: { ...runningApp, status: "running" } }), { status: 200 });
+      }
+      if (url === "/api/admin/apps/app-1/env" && init?.method === "PUT") {
+        return new Response(
+          JSON.stringify({ app: { ...runningApp, env_config: { FOO: "baz" } } }),
+          { status: 200 },
+        );
+      }
+      if (url === "/api/admin/apps/app-1/status") {
+        return new Response(
+          JSON.stringify({ app: runningApp, status: { state: "running", running: true, exit_code: 0 } }),
+          { status: 200 },
+        );
+      }
+      if (url === "/api/admin/apps/app-1/logs?tail=200") {
+        return new Response(JSON.stringify({ logs: "whoami listening on :80\n" }), { status: 200 });
+      }
+      if (url === "/api/admin/apps/reconcile" && init?.method === "POST") {
+        return new Response(JSON.stringify({ reconciled: true }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ error: "not found" }), { status: 404 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.click(await screen.findByRole("button", { name: /^apps$/i }));
+    expect(await screen.findByText("Whoami")).toBeInTheDocument();
+
+    // Stop -> Start -> Restart -> Update
+    await user.click(screen.getByRole("button", { name: /^stop$/i }));
+    expect(await screen.findByText("stopped")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: /^start$/i }));
+    expect(await screen.findByText("running")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: /^restart$/i }));
+    await user.click(screen.getByRole("button", { name: /^update$/i }));
+
+    // Edit Env
+    await user.click(screen.getByRole("button", { name: /^env$/i }));
+    const envInput = screen.getByLabelText(/edit environment variables/i);
+    await user.clear(envInput);
+    await user.type(envInput, "FOO=baz");
+    await user.click(screen.getByRole("button", { name: /save env/i }));
+
+    const envCall = fetchMock.mock.calls.find(
+      ([url, init]) => url === "/api/admin/apps/app-1/env" && init?.method === "PUT",
+    );
+    expect(envCall).toBeDefined();
+    expect(JSON.parse(String(envCall?.[1]?.body))).toEqual({ env: { FOO: "baz" } });
+
+    // Inspect status & logs
+    await user.click(screen.getByRole("button", { name: /^logs$/i }));
+    expect(await screen.findByText(/whoami listening on :80/i)).toBeInTheDocument();
+
+    // Reconcile routes
+    await user.click(screen.getByRole("button", { name: /reconcile routes/i }));
+    expect(await screen.findByText(/routes reconciled/i)).toBeInTheDocument();
+  });
 });
