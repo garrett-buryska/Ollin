@@ -24,6 +24,7 @@ type CatalogEntry struct {
 	Image       string `json:"image,omitempty"`
 	ManifestURL string `json:"manifest_url"`
 	Category    string `json:"category,omitempty"`
+	Icon        string `json:"icon"`
 }
 
 // CatalogIndex wraps the entries array in catalog.json.
@@ -48,6 +49,13 @@ func (m *Manager) LoadCatalog(ctx context.Context) ([]CatalogEntry, error) {
 	}
 	if index.Entries == nil {
 		index.Entries = []CatalogEntry{}
+	}
+	for i, entry := range index.Entries {
+		icon, err := validateAppRelativeIconPath(entry.Icon)
+		if err != nil {
+			return nil, fmt.Errorf("catalog entry %q: %w", entry.Slug, err)
+		}
+		index.Entries[i].Icon = icon
 	}
 	return index.Entries, nil
 }

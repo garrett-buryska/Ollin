@@ -18,6 +18,8 @@ export type AttachedApp = {
   env_config?: Record<string, string>;
   status: string;
   url: string;
+  icon?: string;
+  icon_url?: string;
 };
 
 type LiveStatus = {

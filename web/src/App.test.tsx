@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
@@ -39,7 +39,7 @@ describe("Ollin Auth & Home Shell", () => {
     await waitFor(() => {
       expect(screen.getByText(/welcome, admin/i)).toBeInTheDocument();
     });
-    expect(screen.getByText("Household")).toBeInTheDocument();
+    expect(within(screen.getByRole("banner")).getByText("Household")).toBeInTheDocument();
     expect(fetchMock).toHaveBeenCalledWith(
       "/api/auth/login",
       expect.objectContaining({
@@ -754,5 +754,133 @@ describe("Ollin Auth & Home Shell", () => {
     await user.click(screen.getByRole("button", { name: /audit log/i }));
     await screen.findByRole("heading", { name: /audit log/i });
     expect(document.querySelector("header ollin-app-launcher")).not.toBeNull();
+  });
+
+  it("renders enriched App cards on Home view that navigate in the same tab and role-tailored Core cards for a Member", async () => {
+    const fetchMock = vi.fn((input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url === "/api/auth/me") {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              status: "authenticated",
+              member: { id: "m-2", username: "alice", role: "member" },
+            }),
+            { status: 200 },
+          ),
+        );
+      }
+      if (url === "/api/apps") {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              apps: [
+                {
+                  id: "app-notes",
+                  slug: "notes",
+                  subdomain: "notes",
+                  name: "Ollin Notes",
+                  description: "Private and Household-shared Markdown notes.",
+                  version: "0.1.0",
+                  status: "running",
+                  url: "https://notes.example.com",
+                  icon: "/icon.svg",
+                  icon_url: "https://notes.example.com/icon.svg",
+                },
+                {
+                  id: "app-whoami",
+                  slug: "whoami",
+                  subdomain: "whoami",
+                  name: "Whoami",
+                  version: "1.0.0",
+                  status: "running",
+                  url: "https://whoami.example.com",
+                },
+              ],
+            }),
+            { status: 200 },
+          ),
+        );
+      }
+      return Promise.resolve(new Response("{}", { status: 200 }));
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(<App />);
+
+    const notesLink = await screen.findByRole("link", { name: /ollin notes/i });
+    expect(notesLink).toHaveAttribute("href", "https://notes.example.com");
+    expect(notesLink).not.toHaveAttribute("target", "_blank");
+    const notesImg = notesLink.querySelector("img");
+    expect(notesImg).not.toBeNull();
+    expect(notesImg).toHaveAttribute("src", "https://notes.example.com/icon.svg");
+    expect(within(notesLink).getByText("Private and Household-shared Markdown notes.")).toBeInTheDocument();
+    expect(within(notesLink).getByText("running")).toBeInTheDocument();
+    expect(within(notesLink).getByText(/0\.1\.0/)).toBeInTheDocument();
+
+    const whoamiLink = screen.getByRole("link", { name: /whoami/i });
+    expect(whoamiLink).toHaveAttribute("href", "https://whoami.example.com");
+    expect(whoamiLink).not.toHaveAttribute("target", "_blank");
+    expect(whoamiLink.querySelector("img")).toBeNull();
+    expect(within(whoamiLink).getByText("W")).toBeInTheDocument();
+    expect(within(whoamiLink).getByText(/1\.0\.0/)).toBeInTheDocument();
+
+    const coreSection = screen.getByRole("region", { name: /ollin core/i });
+    expect(within(coreSection).getByRole("heading", { name: /security settings/i })).toBeInTheDocument();
+    expect(within(coreSection).queryByRole("heading", { name: /^apps$/i })).not.toBeInTheDocument();
+    expect(within(coreSection).queryByRole("heading", { name: /^household$/i })).not.toBeInTheDocument();
+    expect(within(coreSection).queryByRole("heading", { name: /^audit log$/i })).not.toBeInTheDocument();
+  });
+
+  it("renders Admin Core feature cards (Security Settings, Apps, Household, Audit Log) on Home view and navigates to them", async () => {
+    const fetchMock = vi.fn((input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url === "/api/auth/me") {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              status: "authenticated",
+              member: { id: "m-1", username: "admin", role: "admin" },
+            }),
+            { status: 200 },
+          ),
+        );
+      }
+      if (url === "/api/apps") {
+        return Promise.resolve(new Response(JSON.stringify({ apps: [] }), { status: 200 }));
+      }
+      if (url === "/api/admin/apps") {
+        return Promise.resolve(new Response(JSON.stringify({ apps: [] }), { status: 200 }));
+      }
+      if (url === "/api/admin/catalog") {
+        return Promise.resolve(new Response(JSON.stringify({ entries: [] }), { status: 200 }));
+      }
+      if (url === "/api/admin/invites" || url === "/api/admin/members") {
+        return Promise.resolve(new Response(JSON.stringify({ invites: [], members: [] }), { status: 200 }));
+      }
+      if (url.startsWith("/api/audit")) {
+        return Promise.resolve(new Response(JSON.stringify({ entries: [] }), { status: 200 }));
+      }
+      if (url === "/api/auth/passkeys") {
+        return Promise.resolve(new Response(JSON.stringify({ passkeys: [] }), { status: 200 }));
+      }
+      return Promise.resolve(new Response("{}", { status: 200 }));
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const user = userEvent.setup();
+    render(<App />);
+
+    await screen.findByText(/welcome, admin/i);
+    const coreSection = screen.getByRole("region", { name: /ollin core/i });
+
+    expect(within(coreSection).getByRole("heading", { name: /security settings/i })).toBeInTheDocument();
+    expect(within(coreSection).getByRole("heading", { name: /^apps$/i })).toBeInTheDocument();
+    expect(within(coreSection).getByRole("heading", { name: /^household$/i })).toBeInTheDocument();
+    expect(within(coreSection).getByRole("heading", { name: /^audit log$/i })).toBeInTheDocument();
+
+    // Navigate via Apps feature card
+    await user.click(within(coreSection).getByRole("button", { name: /manage apps/i }));
+    await screen.findByRole("heading", { name: /^apps$/i });
   });
 });

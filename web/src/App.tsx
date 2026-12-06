@@ -414,51 +414,164 @@ export default function App() {
         ) : view === "security" ? (
           <SecuritySettingsView onBack={() => setView("home")} />
         ) : (
-          <>
-            <h1 className="text-2xl font-semibold tracking-tight">Welcome, {member.username}</h1>
-            <p className="mt-2 text-sm text-stone-600">
-              Your Household homeserver is ready. Attached Apps and Member settings will appear here.
-            </p>
+          <HomeHub member={member} apps={launcherApps} onNavigate={setView} />
+        )}
+      </main>
+    </div>
+  );
+}
 
-            <div className="mt-8 grid gap-4 sm:grid-cols-2">
-              {launcherApps.length > 0 ? (
-                launcherApps.map((app) => (
-                  <a
-                    key={app.id}
-                    href={app.url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="rounded-xl border border-stone-200 bg-white p-5 text-left transition-colors hover:border-stone-400"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <h2 className="font-medium text-stone-900">{app.name}</h2>
+type HomeView = "home" | "apps" | "security" | "household" | "audit";
+
+function AppIcon({ name, iconUrl }: { name: string; iconUrl?: string }) {
+  const [failed, setFailed] = useState(false);
+  const src = (iconUrl ?? "").trim();
+  const initial = name.trim().charAt(0).toUpperCase() || "?";
+
+  if (!src || failed) {
+    return (
+      <span
+        aria-hidden="true"
+        className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-stone-100 text-sm font-semibold text-stone-700"
+      >
+        {initial}
+      </span>
+    );
+  }
+
+  return (
+    <img
+      src={src}
+      alt=""
+      onError={() => setFailed(true)}
+      className="h-10 w-10 shrink-0 rounded-xl border border-stone-200 bg-white object-contain p-1"
+    />
+  );
+}
+
+function HomeHub({
+  member,
+  apps,
+  onNavigate,
+}: {
+  member: Member;
+  apps: AttachedApp[];
+  onNavigate: (view: HomeView) => void;
+}) {
+  const coreFeatures: Array<{
+    title: string;
+    description: string;
+    actionLabel: string;
+    view: HomeView;
+  }> = [
+    {
+      title: "Security Settings",
+      description: "Manage Passkeys, 2FA, and active sessions.",
+      actionLabel: "Open settings",
+      view: "security",
+    },
+    ...(member.role === "admin"
+      ? [
+          {
+            title: "Apps",
+            description: "Browse the Catalog, attach Apps, and manage running containers.",
+            actionLabel: "Manage apps",
+            view: "apps" as const,
+          },
+          {
+            title: "Household",
+            description: "Invite new Members and manage Household accounts.",
+            actionLabel: "Manage household",
+            view: "household" as const,
+          },
+          {
+            title: "Audit Log",
+            description: "Review security actions and Household activity.",
+            actionLabel: "View audit",
+            view: "audit" as const,
+          },
+        ]
+      : []),
+  ];
+
+  return (
+    <div className="space-y-10">
+      <div>
+        <h1 className="text-2xl font-semibold tracking-tight">Welcome, {member.username}</h1>
+        <p className="mt-2 text-sm text-stone-600">
+          Your Household homeserver is ready. Launch attached Apps or manage Ollin Core below.
+        </p>
+      </div>
+
+      <section aria-labelledby="home-apps-heading">
+        <h2 id="home-apps-heading" className="text-sm font-semibold uppercase tracking-wide text-stone-500">
+          Apps
+        </h2>
+        <div className="mt-3 grid gap-4 sm:grid-cols-2">
+          {apps.length > 0 ? (
+            apps.map((app) => (
+              <a
+                key={app.id}
+                href={app.url}
+                className="flex items-start gap-4 rounded-xl border border-stone-200 bg-white p-5 text-left transition-colors hover:border-stone-400"
+              >
+                <AppIcon name={app.name} iconUrl={app.icon_url ?? app.icon} />
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="truncate font-medium text-stone-900">{app.name}</h3>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      {app.version && (
+                        <span className="rounded-full bg-stone-100 px-2 py-0.5 text-xs font-medium text-stone-600">
+                          v{app.version}
+                        </span>
+                      )}
                       <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-xs font-medium text-emerald-700">
                         {app.status}
                       </span>
                     </div>
-                    <p className="mt-1 text-sm text-stone-500">{app.url}</p>
-                  </a>
-                ))
-              ) : (
-                <div className="rounded-xl border border-dashed border-stone-300 bg-white p-5">
-                  <h2 className="font-medium text-stone-900">Apps</h2>
-                  <p className="mt-1 text-sm text-stone-500">
-                    Attached Household Apps will appear in this launcher.
-                  </p>
+                  </div>
+                  <p className="mt-1 text-sm text-stone-600">{app.description || app.url}</p>
                 </div>
-              )}
-              <button
-                type="button"
-                onClick={() => setView("security")}
-                className="rounded-xl border border-stone-200 bg-white p-5 text-left transition-colors hover:border-stone-400"
-              >
-                <h2 className="font-medium text-stone-900">Security</h2>
-                <p className="mt-1 text-sm text-stone-500">Manage Passkeys, 2FA, and Invites.</p>
-              </button>
+              </a>
+            ))
+          ) : (
+            <div className="rounded-xl border border-dashed border-stone-300 bg-white p-5 sm:col-span-2">
+              <h3 className="font-medium text-stone-900">No running Apps yet</h3>
+              <p className="mt-1 text-sm text-stone-500">
+                Attached Household Apps will appear here and in the App Launcher.
+              </p>
             </div>
-          </>
-        )}
-      </main>
+          )}
+        </div>
+      </section>
+
+      <section aria-labelledby="home-core-heading">
+        <h2 id="home-core-heading" className="text-sm font-semibold uppercase tracking-wide text-stone-500">
+          Ollin Core
+        </h2>
+        <div className="mt-3 grid gap-4 sm:grid-cols-2">
+          {coreFeatures.map((feature) => (
+            <div
+              key={feature.view}
+              className="flex flex-col justify-between rounded-xl border border-stone-200 bg-white p-5"
+            >
+              <div>
+                <h3 className="font-medium text-stone-900">{feature.title}</h3>
+                <p className="mt-1 text-sm text-stone-600">{feature.description}</p>
+              </div>
+              <div className="mt-4">
+                <button
+                  type="button"
+                  onClick={() => onNavigate(feature.view)}
+                  className="rounded-lg border border-stone-300 px-3 py-1.5 text-xs font-medium text-stone-700 hover:bg-stone-100"
+                >
+                  {feature.actionLabel}
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+      </section>
     </div>
   );
 }

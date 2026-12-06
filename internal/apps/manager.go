@@ -46,7 +46,7 @@ const (
 )
 
 const appColumns = `id::text, slug, subdomain, name, description, version, image, previous_image, source_type,
-	manifest_url, container_id, host_port, container_port, healthcheck,
+	manifest_url, icon, container_id, host_port, container_port, healthcheck,
 	database_name, database_user, auth_mode, env_config, volumes, status, created_at, updated_at`
 
 var (
@@ -76,6 +76,8 @@ type App struct {
 	PreviousImage string            `json:"previous_image,omitempty"`
 	SourceType    string            `json:"source_type"`
 	ManifestURL   string            `json:"manifest_url,omitempty"`
+	Icon          string            `json:"icon,omitempty"`
+	IconURL       string            `json:"icon_url,omitempty"`
 	ContainerID   string            `json:"container_id,omitempty"`
 	HostPort      int               `json:"host_port"`
 	ContainerPort int               `json:"container_port"`
@@ -129,6 +131,7 @@ type attachSpec struct {
 	Image         string
 	SourceType    SourceType
 	ManifestURL   string
+	Icon          string
 	ContainerPort int
 	Healthcheck   string
 	Database      string
@@ -230,6 +233,7 @@ func (m *Manager) AttachFromManifest(ctx context.Context, actor Actor, in Attach
 		Image:         manifest.Image,
 		SourceType:    sourceType,
 		ManifestURL:   resolvedURL,
+		Icon:          manifest.Icon,
 		ContainerPort: manifest.Port,
 		Healthcheck:   manifest.Healthcheck,
 		Database:      manifest.Database,
@@ -1056,12 +1060,12 @@ func (m *Manager) insertPullingApp(ctx context.Context, in attachSpec, tokenHash
 	var id string
 	err = tx.QueryRow(ctx, `
 		INSERT INTO installed_apps (
-			slug, subdomain, name, description, version, image, source_type, manifest_url,
+			slug, subdomain, name, description, version, image, source_type, manifest_url, icon,
 			host_port, container_port, healthcheck, auth_mode, env_config, volumes, app_token_hash, status
 		)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
 		RETURNING id::text
-	`, in.Slug, in.Subdomain, in.Name, in.Description, in.Version, in.Image, string(in.SourceType), in.ManifestURL,
+	`, in.Slug, in.Subdomain, in.Name, in.Description, in.Version, in.Image, string(in.SourceType), in.ManifestURL, in.Icon,
 		hostPort, in.ContainerPort, in.Healthcheck, string(in.AuthMode), envJSON, volJSON, tokenHash, string(StatusPulling)).Scan(&id)
 	if err != nil {
 		var pgErr *pgconn.PgError
@@ -1123,7 +1127,7 @@ func (m *Manager) scanApp(row pgx.Row) (App, error) {
 	var envRaw, volRaw []byte
 	if err := row.Scan(
 		&app.ID, &app.Slug, &app.Subdomain, &app.Name, &app.Description, &app.Version,
-		&app.Image, &app.PreviousImage, &app.SourceType, &app.ManifestURL, &app.ContainerID, &app.HostPort,
+		&app.Image, &app.PreviousImage, &app.SourceType, &app.ManifestURL, &app.Icon, &app.ContainerID, &app.HostPort,
 		&app.ContainerPort, &app.Healthcheck, &app.DatabaseName, &app.DatabaseUser,
 		&app.AuthMode, &envRaw, &volRaw,
 		&app.Status, &app.CreatedAt, &app.UpdatedAt,
@@ -1133,7 +1137,22 @@ func (m *Manager) scanApp(row pgx.Row) (App, error) {
 	_ = json.Unmarshal(envRaw, &app.EnvConfig)
 	_ = json.Unmarshal(volRaw, &app.Volumes)
 	app.URL = m.cfg.AppOrigin(app.Subdomain, app.HostPort)
+	app.IconURL = resolveAppIconURL(app.URL, app.Icon)
 	return app, nil
+}
+
+func resolveAppIconURL(appOrigin, icon string) string {
+	trimmed := strings.TrimSpace(icon)
+	if trimmed == "" {
+		return ""
+	}
+	if strings.HasPrefix(trimmed, "http://") || strings.HasPrefix(trimmed, "https://") {
+		return trimmed
+	}
+	if strings.HasPrefix(trimmed, "/") && !strings.HasPrefix(trimmed, "//") {
+		return strings.TrimRight(appOrigin, "/") + trimmed
+	}
+	return ""
 }
 
 func allocateHostPort(ctx context.Context, tx pgx.Tx) (int, error) {

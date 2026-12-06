@@ -1,10 +1,13 @@
 package server_test
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/garrett-buryska/ollin/internal/apps"
 )
 
 func TestLauncherScriptServed(t *testing.T) {
@@ -91,4 +94,82 @@ func TestAppsLauncherCORS(t *testing.T) {
 			t.Fatalf("Access-Control-Allow-Credentials = %q, want true", got)
 		}
 	})
+}
+
+func TestLauncherAppsIconURL(t *testing.T) {
+	docker := &fakeDockerClient{}
+	caddy := &fakeCaddyClient{}
+	handler, _, _ := setupTestAppsServer(t, docker, caddy)
+
+	_, _, adminCookie := enrollAdminTOTP(t, handler)
+
+	manifestServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"slug": "notes",
+			"name": "Ollin Notes",
+			"description": "Household notes",
+			"version": "1.0.0",
+			"image": "ghcr.io/garrett-buryska/ollin-notes:1.0.0",
+			"port": 3000,
+			"icon": "/icon.svg"
+		}`))
+	}))
+	defer manifestServer.Close()
+
+	// Attach manifest App (has icon)
+	manifestRec := postJSONWithCookie(t, handler, "/api/admin/apps", map[string]any{
+		"source_type":  "manifest",
+		"manifest_url": manifestServer.URL + "/ollin-app.json",
+	}, adminCookie)
+	if manifestRec.Code != http.StatusCreated {
+		t.Fatalf("attach manifest app status = %d, body = %s", manifestRec.Code, manifestRec.Body.String())
+	}
+
+	// Attach raw OCI App (no icon)
+	ociRec := postJSONWithCookie(t, handler, "/api/admin/apps", map[string]any{
+		"name":           "Whoami",
+		"subdomain":      "whoami",
+		"image":          "traefik/whoami:latest",
+		"container_port": 80,
+	}, adminCookie)
+	if ociRec.Code != http.StatusCreated {
+		t.Fatalf("attach oci app status = %d, body = %s", ociRec.Code, ociRec.Body.String())
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/api/apps", nil)
+	req.AddCookie(adminCookie)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/apps status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+
+	var resp struct {
+		Apps []apps.App `json:"apps"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode GET /api/apps: %v", err)
+	}
+	if len(resp.Apps) != 2 {
+		t.Fatalf("expected 2 apps, got %d", len(resp.Apps))
+	}
+
+	bySubdomain := map[string]apps.App{}
+	for _, a := range resp.Apps {
+		bySubdomain[a.Subdomain] = a
+	}
+
+	notes := bySubdomain["notes"]
+	if notes.Icon != "/icon.svg" {
+		t.Fatalf("notes.Icon = %q, want /icon.svg", notes.Icon)
+	}
+	if notes.IconURL != "https://notes.example.com/icon.svg" {
+		t.Fatalf("notes.IconURL = %q, want https://notes.example.com/icon.svg", notes.IconURL)
+	}
+
+	whoami := bySubdomain["whoami"]
+	if whoami.Icon != "" || whoami.IconURL != "" {
+		t.Fatalf("expected empty icon/icon_url for raw OCI app, got icon=%q icon_url=%q", whoami.Icon, whoami.IconURL)
+	}
 }

@@ -48,6 +48,11 @@ func TestCatalogBrowsingBundledAndConfigurable(t *testing.T) {
 	if len(bundled.Entries) == 0 {
 		t.Fatalf("expected non-empty bundled catalog")
 	}
+	for _, entry := range bundled.Entries {
+		if entry.Icon == "" {
+			t.Fatalf("bundled catalog entry %q missing icon", entry.Slug)
+		}
+	}
 
 	// Configurable remote catalog via httptest.Server.
 	remoteCatalog := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -60,7 +65,8 @@ func TestCatalogBrowsingBundledAndConfigurable(t *testing.T) {
 					"description": "Household markdown notes",
 					"version": "1.2.3",
 					"image": "ghcr.io/garrett-buryska/ollin-notes:1.2.3",
-					"manifest_url": "https://github.com/garrett-buryska/ollin-notes"
+					"manifest_url": "https://github.com/garrett-buryska/ollin-notes",
+					"icon": "/icon.svg"
 				}
 			]
 		}`))
@@ -102,8 +108,34 @@ func TestCatalogBrowsingBundledAndConfigurable(t *testing.T) {
 	if err := json.Unmarshal(rec2.Body.Bytes(), &remote); err != nil {
 		t.Fatalf("decode remote catalog: %v", err)
 	}
-	if len(remote.Entries) != 1 || remote.Entries[0].Slug != "custom-notes" {
+	if len(remote.Entries) != 1 || remote.Entries[0].Slug != "custom-notes" || remote.Entries[0].Icon != "/icon.svg" {
 		t.Fatalf("unexpected remote catalog entries: %+v", remote.Entries)
+	}
+
+	// Remote catalog entry missing or invalid icon fails validation.
+	badCatalog := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"entries": [
+				{
+					"slug": "bad-notes",
+					"name": "Bad Notes",
+					"manifest_url": "https://github.com/garrett-buryska/ollin-notes"
+				}
+			]
+		}`))
+	}))
+	defer badCatalog.Close()
+
+	cfgBad := cfg
+	cfgBad.CatalogURL = badCatalog.URL
+	badHandler := server.New(pool2, cfgBad)
+	badReq := httptest.NewRequest(http.MethodGet, "/api/admin/catalog", nil)
+	badReq.AddCookie(adminCookie)
+	badRec := httptest.NewRecorder()
+	badHandler.ServeHTTP(badRec, badReq)
+	if badRec.Code != http.StatusBadGateway {
+		t.Fatalf("invalid catalog status = %d, want 502, body = %s", badRec.Code, badRec.Body.String())
 	}
 }
 
@@ -122,6 +154,7 @@ func TestManifestResolutionAndValidation(t *testing.T) {
 		"version": "1.0.0",
 		"image": "ghcr.io/garrett-buryska/ollin-notes:1.0.0",
 		"port": 3000,
+		"icon": "/icon.svg",
 		"healthcheck": "/healthz",
 		"database": "postgres",
 		"auth_mode": "headers",
@@ -147,7 +180,17 @@ func TestManifestResolutionAndValidation(t *testing.T) {
 		case "/bad/invalid-db.json":
 			_, _ = w.Write([]byte(`{"slug":"bad","name":"Bad","version":"1.0.0","image":"alpine:latest","port":80,"database":"mysql"}`))
 		case "/bad/reserved-slug.json":
-			_, _ = w.Write([]byte(`{"slug":"ollin","name":"Bad","version":"1.0.0","image":"alpine:latest","port":80}`))
+			_, _ = w.Write([]byte(`{"slug":"ollin","name":"Bad","version":"1.0.0","image":"alpine:latest","port":80,"icon":"/icon.svg"}`))
+		case "/bad/missing-icon.json":
+			_, _ = w.Write([]byte(`{"slug":"bad","name":"Bad","version":"1.0.0","image":"alpine:latest","port":80}`))
+		case "/bad/external-icon.json":
+			_, _ = w.Write([]byte(`{"slug":"bad","name":"Bad","version":"1.0.0","image":"alpine:latest","port":80,"icon":"https://cdn.example.com/icon.png"}`))
+		case "/bad/protocol-relative-icon.json":
+			_, _ = w.Write([]byte(`{"slug":"bad","name":"Bad","version":"1.0.0","image":"alpine:latest","port":80,"icon":"//cdn.example.com/icon.png"}`))
+		case "/bad/traversal-icon.json":
+			_, _ = w.Write([]byte(`{"slug":"bad","name":"Bad","version":"1.0.0","image":"alpine:latest","port":80,"icon":"/../secret.png"}`))
+		case "/bad/non-image-icon.json":
+			_, _ = w.Write([]byte(`{"slug":"bad","name":"Bad","version":"1.0.0","image":"alpine:latest","port":80,"icon":"/api/data"}`))
 		default:
 			http.NotFound(w, r)
 		}
@@ -178,7 +221,7 @@ func TestManifestResolutionAndValidation(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &directResp); err != nil {
 		t.Fatalf("decode direct preview: %v", err)
 	}
-	if directResp.Manifest.Slug != "notes" || directResp.Manifest.Port != 3000 || directResp.Manifest.AuthMode != apps.AuthModeHeaders {
+	if directResp.Manifest.Slug != "notes" || directResp.Manifest.Port != 3000 || directResp.Manifest.AuthMode != apps.AuthModeHeaders || directResp.Manifest.Icon != "/icon.svg" {
 		t.Fatalf("unexpected manifest: %+v", directResp.Manifest)
 	}
 	if !directResp.Manifest.Env["NOTES_SECRET"].Secret || !directResp.Manifest.Env["NOTES_SECRET"].Required {
@@ -209,6 +252,11 @@ func TestManifestResolutionAndValidation(t *testing.T) {
 		"/bad/invalid-auth.json",
 		"/bad/invalid-db.json",
 		"/bad/reserved-slug.json",
+		"/bad/missing-icon.json",
+		"/bad/external-icon.json",
+		"/bad/protocol-relative-icon.json",
+		"/bad/traversal-icon.json",
+		"/bad/non-image-icon.json",
 	} {
 		badRec := postJSONWithCookie(t, handler, "/api/admin/apps/manifest/preview", map[string]string{
 			"url": manifestServer.URL + badPath,
@@ -237,6 +285,7 @@ func TestAttachAppFromManifestAndAuthModes(t *testing.T) {
 				"version": "1.0.0",
 				"image": "ghcr.io/garrett-buryska/ollin-notes:1.0.0",
 				"port": 3000,
+				"icon": "/icon.svg",
 				"healthcheck": "/healthz",
 				"database": "postgres",
 				"auth_mode": "headers",
@@ -253,6 +302,7 @@ func TestAttachAppFromManifestAndAuthModes(t *testing.T) {
 				"version": "0.5.0",
 				"image": "ghcr.io/example/wiki:0.5.0",
 				"port": 8080,
+				"icon": "/icon.png",
 				"auth_mode": "proxy_only"
 			}`))
 		default:

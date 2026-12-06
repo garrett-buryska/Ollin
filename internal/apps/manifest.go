@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"path"
 	"strings"
 )
 
@@ -28,6 +29,7 @@ type Manifest struct {
 	Version     string                    `json:"version"`
 	Image       string                    `json:"image"`
 	Port        int                       `json:"port"`
+	Icon        string                    `json:"icon"`
 	Healthcheck string                    `json:"healthcheck,omitempty"`
 	Database    string                    `json:"database,omitempty"`
 	AuthMode    AuthMode                  `json:"auth_mode,omitempty"`
@@ -141,6 +143,10 @@ func ValidateManifest(in Manifest) (Manifest, error) {
 	if in.Port < 1 || in.Port > 65535 {
 		return Manifest{}, errors.New("port must be between 1 and 65535")
 	}
+	icon, err := validateAppRelativeIconPath(in.Icon)
+	if err != nil {
+		return Manifest{}, err
+	}
 
 	healthcheck := strings.TrimSpace(in.Healthcheck)
 	if healthcheck != "" && !strings.HasPrefix(healthcheck, "/") {
@@ -183,10 +189,49 @@ func ValidateManifest(in Manifest) (Manifest, error) {
 		Version:     version,
 		Image:       image,
 		Port:        in.Port,
+		Icon:        icon,
 		Healthcheck: healthcheck,
 		Database:    dbType,
 		AuthMode:    authMode,
 		Volumes:     volumes,
 		Env:         env,
 	}, nil
+}
+
+var allowedIconExts = map[string]bool{
+	".svg":  true,
+	".png":  true,
+	".jpg":  true,
+	".jpeg": true,
+	".webp": true,
+	".gif":  true,
+	".ico":  true,
+	".avif": true,
+}
+
+func validateAppRelativeIconPath(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", errors.New("icon is required")
+	}
+	if !strings.HasPrefix(trimmed, "/") || strings.HasPrefix(trimmed, "//") {
+		return "", errors.New("icon must be an App-relative path starting with '/'")
+	}
+	if strings.ContainsAny(trimmed, "\\ \t\r\n") {
+		return "", errors.New("icon must be a valid App-relative image path")
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil || parsed.Scheme != "" || parsed.Host != "" {
+		return "", errors.New("icon must be an App-relative path starting with '/'")
+	}
+	for _, seg := range strings.Split(parsed.Path, "/") {
+		if seg == "." || seg == ".." {
+			return "", errors.New("icon path must not contain '.' or '..' segments")
+		}
+	}
+	ext := strings.ToLower(path.Ext(parsed.Path))
+	if !allowedIconExts[ext] {
+		return "", errors.New("icon must reference an image file (.svg, .png, .jpg, .jpeg, .webp, .gif, .ico, .avif)")
+	}
+	return trimmed, nil
 }

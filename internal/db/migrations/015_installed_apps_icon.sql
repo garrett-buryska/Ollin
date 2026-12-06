@@ -1,0 +1,2 @@
+ALTER TABLE installed_apps
+    ADD COLUMN IF NOT EXISTS icon TEXT NOT NULL DEFAULT '';
