@@ -381,14 +381,14 @@ export default function App() {
           <>
             <h1 className="text-2xl font-semibold tracking-tight">Welcome, {member.username}</h1>
             <p className="mt-2 text-sm text-stone-600">
-              Your Household homeserver is ready. Attached apps and Member settings will appear here.
+              Your Household homeserver is ready. Attached Apps and Member settings will appear here.
             </p>
 
             <div className="mt-8 grid gap-4 sm:grid-cols-2">
               <div className="rounded-xl border border-dashed border-stone-300 bg-white p-5">
                 <h2 className="font-medium text-stone-900">Apps</h2>
                 <p className="mt-1 text-sm text-stone-500">
-                  Attached Household apps will appear in this launcher.
+                  Attached Household Apps will appear in this launcher.
                 </p>
               </div>
               <button
