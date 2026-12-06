@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 	"time"
 
@@ -183,144 +182,6 @@ func onboardMember(t *testing.T, handler http.Handler, adminCookie *http.Cookie,
 	return cookie
 }
 
-func TestAuditSharedItemsAndPrivatePrivacy(t *testing.T) {
-	handler := setupTestApp(t)
-	adminCookie := enrollAndVerifyAdmin(t, handler)
-
-	// 1. Private note create, update, delete: secret title/body must NEVER appear in audit log.
-	privNoteRec := authedJSON(t, handler, http.MethodPost, "/api/notes", map[string]any{
-		"title":      "Secret Diary Title",
-		"body":       "Secret Diary Body Content",
-		"visibility": "private",
-	}, adminCookie)
-	if privNoteRec.Code != http.StatusCreated {
-		t.Fatalf("create private note = %d: %s", privNoteRec.Code, privNoteRec.Body.String())
-	}
-	var privNoteBody struct {
-		Note struct {
-			ID string `json:"id"`
-		} `json:"note"`
-	}
-	_ = json.Unmarshal(privNoteRec.Body.Bytes(), &privNoteBody)
-
-	authedJSON(t, handler, http.MethodPut, "/api/notes/"+privNoteBody.Note.ID, map[string]any{
-		"title": "Secret Diary Updated",
-		"body":  "Secret Diary Body Updated",
-	}, adminCookie)
-	authedJSON(t, handler, http.MethodDelete, "/api/notes/"+privNoteBody.Note.ID, nil, adminCookie)
-
-	// 2. Shared note create, update, make private, delete.
-	sharedNoteRec := authedJSON(t, handler, http.MethodPost, "/api/notes", map[string]any{
-		"title":      "Family Grocery List",
-		"body":       "Milk and Eggs",
-		"visibility": "household_edit",
-	}, adminCookie)
-	if sharedNoteRec.Code != http.StatusCreated {
-		t.Fatalf("create shared note = %d: %s", sharedNoteRec.Code, sharedNoteRec.Body.String())
-	}
-	var sharedNoteBody struct {
-		Note struct {
-			ID string `json:"id"`
-		} `json:"note"`
-	}
-	_ = json.Unmarshal(sharedNoteRec.Body.Bytes(), &sharedNoteBody)
-
-	authedJSON(t, handler, http.MethodPut, "/api/notes/"+sharedNoteBody.Note.ID, map[string]any{
-		"title": "Family Grocery List",
-		"body":  "Milk, Eggs, Bread",
-	}, adminCookie)
-
-	// Transition shared note to private: must not leak title in the visibility_changed entry.
-	authedJSON(t, handler, http.MethodPatch, "/api/notes/"+sharedNoteBody.Note.ID+"/visibility", map[string]any{
-		"visibility": "private",
-	}, adminCookie)
-
-	// 3. Private event vs shared event.
-	start := time.Date(2026, 6, 10, 10, 0, 0, 0, time.UTC)
-	end := start.Add(time.Hour)
-	authedJSON(t, handler, http.MethodPost, "/api/events", map[string]any{
-		"title":       "Private Dentist Appointment",
-		"description": "Secret root canal",
-		"start_at":    start,
-		"end_at":      end,
-		"visibility":  "private",
-	}, adminCookie)
-
-	sharedEvRec := authedJSON(t, handler, http.MethodPost, "/api/events", map[string]any{
-		"title":       "Household Dinner",
-		"description": "Pasta night",
-		"start_at":    start,
-		"end_at":      end,
-		"visibility":  "household_view",
-	}, adminCookie)
-	if sharedEvRec.Code != http.StatusCreated {
-		t.Fatalf("create shared event = %d: %s", sharedEvRec.Code, sharedEvRec.Body.String())
-	}
-	var sharedEvBody struct {
-		Event struct {
-			ID string `json:"id"`
-		} `json:"event"`
-	}
-	_ = json.Unmarshal(sharedEvRec.Body.Bytes(), &sharedEvBody)
-
-	authedJSON(t, handler, http.MethodPut, "/api/events/"+sharedEvBody.Event.ID, map[string]any{
-		"title":       "Household Dinner Updated",
-		"description": "Pasta night updated",
-		"start_at":    start,
-		"end_at":      end,
-		"visibility":  "household_view",
-	}, adminCookie)
-	authedJSON(t, handler, http.MethodDelete, "/api/events/"+sharedEvBody.Event.ID, nil, adminCookie)
-
-	// Shared note deleted also emits note.deleted.
-	sharedDelNoteRec := authedJSON(t, handler, http.MethodPost, "/api/notes", map[string]any{
-		"title":      "Temporary Shared Note",
-		"body":       "Temp body",
-		"visibility": "household_view",
-	}, adminCookie)
-	var sharedDelNoteBody struct {
-		Note struct {
-			ID string `json:"id"`
-		} `json:"note"`
-	}
-	_ = json.Unmarshal(sharedDelNoteRec.Body.Bytes(), &sharedDelNoteBody)
-	authedJSON(t, handler, http.MethodDelete, "/api/notes/"+sharedDelNoteBody.Note.ID, nil, adminCookie)
-
-	auditRec := getJSON(t, handler, "/api/audit", adminCookie)
-	if auditRec.Code != http.StatusOK {
-		t.Fatalf("GET /api/audit = %d", auditRec.Code)
-	}
-	raw := auditRec.Body.String()
-	for _, forbidden := range []string{
-		"Secret Diary",
-		"Milk and Eggs",
-		"Milk, Eggs, Bread",
-		"Private Dentist Appointment",
-		"Secret root canal",
-		"Pasta night",
-		"Temp body",
-	} {
-		if strings.Contains(raw, forbidden) {
-			t.Fatalf("audit log leaked private/body string %q in %s", forbidden, raw)
-		}
-	}
-
-	entries := decodeAuditList(t, auditRec)
-	for _, want := range []string{
-		"note.created",
-		"note.updated",
-		"note.visibility_changed",
-		"note.deleted",
-		"event.created",
-		"event.updated",
-		"event.deleted",
-	} {
-		if !hasAuditAction(entries, want) {
-			t.Fatalf("expected audit action %q in %+v", want, entries)
-		}
-	}
-}
-
 func TestAuditRoleBasedVisibility(t *testing.T) {
 	handler := setupTestApp(t)
 	adminCookie := enrollAndVerifyAdmin(t, handler)
@@ -329,44 +190,18 @@ func TestAuditRoleBasedVisibility(t *testing.T) {
 
 	aliceCookie := onboardMember(t, handler, adminCookie, "alice")
 
-	// Admin creates a shared note and a private note.
-	sharedNoteRec := authedJSON(t, handler, http.MethodPost, "/api/notes", map[string]any{
-		"title":      "Shared House Rules",
-		"body":       "Be kind",
-		"visibility": "household_view",
-	}, adminCookie)
-	var sharedNoteBody struct {
-		Note struct {
-			ID string `json:"id"`
-		} `json:"note"`
-	}
-	_ = json.Unmarshal(sharedNoteRec.Body.Bytes(), &sharedNoteBody)
-
-	// Alice queries /api/audit: sees her own security events and Shared House Rules, NOT admin's failed login.
+	// Alice queries /api/audit: sees her own security events, NOT admin's failed login.
 	aliceAuditRec := getJSON(t, handler, "/api/audit", aliceCookie)
 	if aliceAuditRec.Code != http.StatusOK {
 		t.Fatalf("alice GET /api/audit = %d: %s", aliceAuditRec.Code, aliceAuditRec.Body.String())
 	}
 	aliceEntries := decodeAuditList(t, aliceAuditRec)
-	if !hasAuditAction(aliceEntries, "invite.accepted") || !hasAuditAction(aliceEntries, "note.created") {
-		t.Fatalf("expected alice to see invite.accepted and shared note.created, got %+v", aliceEntries)
+	if !hasAuditAction(aliceEntries, "invite.accepted") || !hasAuditAction(aliceEntries, "auth.totp.enrolled") {
+		t.Fatalf("expected alice to see invite.accepted and auth.totp.enrolled, got %+v", aliceEntries)
 	}
 	for _, e := range aliceEntries {
 		if e.Category == audit.CategorySecurity && e.ActorUsername != "alice" {
 			t.Fatalf("alice saw another member's security event: %+v", e)
 		}
-	}
-
-	// Admin makes the shared note private -> Alice can no longer see its history.
-	authedJSON(t, handler, http.MethodPatch, "/api/notes/"+sharedNoteBody.Note.ID+"/visibility", map[string]any{
-		"visibility": "private",
-	}, adminCookie)
-
-	aliceNoteAuditRec := getJSON(t, handler, "/api/audit?target_type=note&target_id="+sharedNoteBody.Note.ID, aliceCookie)
-	if aliceNoteAuditRec.Code != http.StatusOK {
-		t.Fatalf("alice filtered GET /api/audit = %d", aliceNoteAuditRec.Code)
-	}
-	if got := decodeAuditList(t, aliceNoteAuditRec); len(got) != 0 {
-		t.Fatalf("expected 0 entries for now-private note, got %+v", got)
 	}
 }

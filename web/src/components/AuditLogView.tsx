@@ -5,7 +5,7 @@ export interface AuditEntry {
   created_at: string;
   actor_id?: string;
   actor_username: string;
-  category: "security" | "note" | "event";
+  category: "security";
   action: string;
   target_type?: string;
   target_id?: string;
@@ -100,8 +100,8 @@ export function AuditLogView({ currentMemberRole, onBack }: AuditLogViewProps) {
           </h1>
           <p className="mt-1 text-sm text-stone-600">
             {isAdmin
-              ? "Immutable record of Household security events and shared Note/Event changes."
-              : "Your security Audit Entries and changes to Household-shared Notes and Events."}
+              ? "Immutable record of Household security events."
+              : "Your security Audit Entries."}
           </p>
         </div>
         <button
@@ -126,8 +126,6 @@ export function AuditLogView({ currentMemberRole, onBack }: AuditLogViewProps) {
           >
             <option value="">All categories</option>
             <option value="security">Security</option>
-            <option value="note">Notes</option>
-            <option value="event">Calendar Events</option>
           </select>
         </div>
 

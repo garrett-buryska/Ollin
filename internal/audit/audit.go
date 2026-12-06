@@ -17,8 +17,6 @@ type Category string
 
 const (
 	CategorySecurity Category = "security"
-	CategoryNote     Category = "note"
-	CategoryEvent    Category = "event"
 )
 
 // Entry represents an immutable Audit Entry stored in PostgreSQL.
@@ -62,77 +60,6 @@ func NewStore(pool *pgxpool.Pool) *Store {
 // Record appends an immutable Audit Entry at the current time.
 func (s *Store) Record(ctx context.Context, in Input) error {
 	return s.RecordAt(ctx, in, time.Now().UTC())
-}
-
-// SharedMutation describes a create, update, visibility change, or delete on a Note or Event.
-type SharedMutation struct {
-	ActorID       string
-	ActorUsername string
-	Category      Category
-	TargetID      string
-	Title         string
-	OldVisibility string
-	NewVisibility string
-	Action        string
-}
-
-// RecordSharedMutation logs a Note or Event mutation only when the item is or was Household-shared.
-// Private item titles and contents are never recorded.
-func (s *Store) RecordSharedMutation(ctx context.Context, m SharedMutation) {
-	if s == nil {
-		return
-	}
-	var actorPtr *string
-	if m.ActorID != "" {
-		id := m.ActorID
-		actorPtr = &id
-	}
-	emit := func(action, label, vis string, meta map[string]any) {
-		_ = s.Record(ctx, Input{
-			ActorID:       actorPtr,
-			ActorUsername: m.ActorUsername,
-			Category:      m.Category,
-			Action:        action,
-			TargetType:    string(m.Category),
-			TargetID:      m.TargetID,
-			TargetLabel:   label,
-			Visibility:    vis,
-			Metadata:      meta,
-		})
-	}
-
-	// Create
-	if m.OldVisibility == "" {
-		if m.NewVisibility != "" && m.NewVisibility != "private" {
-			emit(m.Action, m.Title, m.NewVisibility, nil)
-		}
-		return
-	}
-
-	// Delete
-	if m.NewVisibility == "" {
-		if m.OldVisibility != "private" {
-			emit(m.Action, m.Title, m.OldVisibility, nil)
-		}
-		return
-	}
-
-	// Visibility change
-	if m.OldVisibility != m.NewVisibility {
-		label := m.Title
-		if m.NewVisibility == "private" {
-			label = ""
-		}
-		emit(string(m.Category)+".visibility_changed", label, m.NewVisibility, map[string]any{
-			"from_visibility": m.OldVisibility,
-			"to_visibility":   m.NewVisibility,
-		})
-	}
-
-	// Content update (when the request was an update, not a pure visibility patch, and item remains shared)
-	if m.Action != string(m.Category)+".visibility_changed" && m.NewVisibility != "private" {
-		emit(m.Action, m.Title, m.NewVisibility, nil)
-	}
 }
 
 // RecordAt appends an immutable Audit Entry at the given timestamp.
@@ -218,19 +145,10 @@ func (s *Store) List(ctx context.Context, actor Actor, f ListFilter) ([]Entry, e
 
 	if !actor.IsAdmin {
 		mArg := addArg(actor.ID)
-		conds = append(conds, fmt.Sprintf(`(
-			(a.category = 'security' AND (a.actor_id::text = %s OR (a.target_type = 'member' AND a.target_id = %s)))
-			OR (a.category = 'note' AND EXISTS (
-				SELECT 1 FROM notes n
-				WHERE n.id::text = a.target_id
-				  AND (n.owner_id::text = %s OR n.visibility IN ('household_view', 'household_edit'))
-			))
-			OR (a.category = 'event' AND EXISTS (
-				SELECT 1 FROM events e
-				WHERE e.id::text = a.target_id
-				  AND (e.owner_id::text = %s OR e.visibility IN ('household_view', 'household_edit'))
-			))
-		)`, mArg, mArg, mArg, mArg))
+		conds = append(conds, fmt.Sprintf(
+			`(a.category = 'security' AND (a.actor_id::text = %s OR (a.target_type = 'member' AND a.target_id = %s)))`,
+			mArg, mArg,
+		))
 	} else if f.ActorID != "" {
 		conds = append(conds, "a.actor_id::text = "+addArg(f.ActorID))
 	}

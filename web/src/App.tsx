@@ -1,8 +1,6 @@
 import { FormEvent, useEffect, useState } from "react";
 import { validateRedirectUrl } from "./lib/redirect";
 import { loginWithPasskey } from "./lib/webauthn";
-import { NotesView } from "./components/NotesView";
-import { CalendarView } from "./components/CalendarView";
 import { HouseholdAdmin } from "./components/HouseholdAdmin";
 import { InviteOnboarding } from "./components/InviteOnboarding";
 import { AuditLogView } from "./components/AuditLogView";
@@ -17,7 +15,7 @@ import {
 export default function App() {
   const [member, setMember] = useState<Member | null>(null);
   const [authStatus, setAuthStatus] = useState<AuthStatus | null>(null);
-  const [view, setView] = useState<"home" | "notes" | "calendar" | "security" | "household" | "audit">("home");
+  const [view, setView] = useState<"home" | "security" | "household" | "audit">("home");
   const [inviteToken, setInviteToken] = useState<string | null>(() => {
     const match = window.location.pathname.match(/^\/invite\/([^/]+)$/);
     return match ? decodeURIComponent(match[1]) : null;
@@ -313,20 +311,6 @@ export default function App() {
             </span>
             <button
               type="button"
-              onClick={() => setView("notes")}
-              className="rounded-lg border border-stone-300 px-3 py-1.5 text-sm font-medium text-stone-700 hover:bg-stone-100"
-            >
-              Notes
-            </button>
-            <button
-              type="button"
-              onClick={() => setView("calendar")}
-              className="rounded-lg border border-stone-300 px-3 py-1.5 text-sm font-medium text-stone-700 hover:bg-stone-100"
-            >
-              Calendar
-            </button>
-            <button
-              type="button"
               onClick={() => setView("audit")}
               className="rounded-lg border border-stone-300 px-3 py-1.5 text-sm font-medium text-stone-700 hover:bg-stone-100"
             >
@@ -387,14 +371,6 @@ export default function App() {
               </button>
             </div>
           </div>
-        ) : view === "notes" ? (
-          <NotesView
-            currentMemberId={member.id}
-            currentMemberRole={member.role}
-            onBack={() => setView("home")}
-          />
-        ) : view === "calendar" ? (
-          <CalendarView currentMember={member} onBack={() => setView("home")} />
         ) : view === "household" && member.role === "admin" ? (
           <HouseholdAdmin currentMemberId={member.id} onBack={() => setView("home")} />
         ) : view === "audit" ? (
@@ -405,30 +381,24 @@ export default function App() {
           <>
             <h1 className="text-2xl font-semibold tracking-tight">Welcome, {member.username}</h1>
             <p className="mt-2 text-sm text-stone-600">
-              Your Household homeserver is ready. Notes, Calendar, and Member settings will appear here.
+              Your Household homeserver is ready. Attached apps and Member settings will appear here.
             </p>
 
-            <div className="mt-8 grid gap-4 sm:grid-cols-3">
+            <div className="mt-8 grid gap-4 sm:grid-cols-2">
+              <div className="rounded-xl border border-dashed border-stone-300 bg-white p-5">
+                <h2 className="font-medium text-stone-900">Apps</h2>
+                <p className="mt-1 text-sm text-stone-500">
+                  Attached Household apps will appear in this launcher.
+                </p>
+              </div>
               <button
                 type="button"
-                onClick={() => setView("notes")}
+                onClick={() => setView("security")}
                 className="rounded-xl border border-stone-200 bg-white p-5 text-left transition-colors hover:border-stone-400"
               >
-                <h2 className="font-medium text-stone-900">Notes</h2>
-                <p className="mt-1 text-sm text-stone-500">Private and Household Markdown notes.</p>
-              </button>
-              <button
-                type="button"
-                onClick={() => setView("calendar")}
-                className="rounded-xl border border-stone-200 bg-white p-5 text-left transition-colors hover:border-stone-400"
-              >
-                <h2 className="font-medium text-stone-900">Calendar</h2>
-                <p className="mt-1 text-sm text-stone-500">Shared Household events and schedules.</p>
-              </button>
-              <div className="rounded-xl border border-stone-200 bg-white p-5">
                 <h2 className="font-medium text-stone-900">Security</h2>
                 <p className="mt-1 text-sm text-stone-500">Manage Passkeys, 2FA, and Invites.</p>
-              </div>
+              </button>
             </div>
           </>
         )}

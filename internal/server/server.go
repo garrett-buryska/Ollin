@@ -8,9 +8,7 @@ import (
 
 	"github.com/garrett-buryska/ollin/internal/audit"
 	"github.com/garrett-buryska/ollin/internal/auth"
-	"github.com/garrett-buryska/ollin/internal/calendar"
 	"github.com/garrett-buryska/ollin/internal/config"
-	"github.com/garrett-buryska/ollin/internal/notes"
 	"github.com/garrett-buryska/ollin/web"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -19,8 +17,6 @@ import (
 func New(pool *pgxpool.Pool, cfg config.Config) http.Handler {
 	mux := http.NewServeMux()
 	authHandler := auth.NewHandler(pool, cfg)
-	notesHandler := notes.NewHandler(pool, authHandler)
-	calendarHandler := calendar.NewHandler(pool, authHandler)
 	auditStore := audit.NewStore(pool)
 
 	mux.HandleFunc("POST /api/auth/login", authHandler.Login)
@@ -49,17 +45,6 @@ func New(pool *pgxpool.Pool, cfg config.Config) http.Handler {
 	mux.HandleFunc("POST /api/admin/members/{id}/enable", authHandler.EnableMember)
 	mux.HandleFunc("DELETE /api/admin/members/{id}", authHandler.DeleteMember)
 	mux.HandleFunc("POST /api/admin/members/{id}/reset-auth", authHandler.ResetMemberAuth)
-	mux.HandleFunc("GET /api/notes", notesHandler.List)
-	mux.HandleFunc("POST /api/notes", notesHandler.Create)
-	mux.HandleFunc("GET /api/notes/{id}", notesHandler.Get)
-	mux.HandleFunc("PUT /api/notes/{id}", notesHandler.Update)
-	mux.HandleFunc("PATCH /api/notes/{id}/visibility", notesHandler.ChangeVisibility)
-	mux.HandleFunc("DELETE /api/notes/{id}", notesHandler.Delete)
-	mux.HandleFunc("GET /api/events", calendarHandler.List)
-	mux.HandleFunc("POST /api/events", calendarHandler.Create)
-	mux.HandleFunc("GET /api/events/{id}", calendarHandler.Get)
-	mux.HandleFunc("PUT /api/events/{id}", calendarHandler.Update)
-	mux.HandleFunc("DELETE /api/events/{id}", calendarHandler.Delete)
 	mux.HandleFunc("GET /api/audit", auditStore.ListHandler(func(w http.ResponseWriter, r *http.Request) (audit.Actor, bool) {
 		m, ok := authHandler.RequireAuthenticated(w, r)
 		if !ok {

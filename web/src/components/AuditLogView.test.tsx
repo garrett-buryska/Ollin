@@ -20,12 +20,11 @@ const sampleEntries = [
     created_at: "2026-06-10T11:00:00Z",
     actor_id: "u2",
     actor_username: "alice",
-    category: "note",
-    action: "note.updated",
-    target_type: "note",
-    target_id: "n1",
-    target_label: "Family Grocery List",
-    visibility: "household_edit",
+    category: "security",
+    action: "invite.accepted",
+    target_type: "member",
+    target_id: "u2",
+    target_label: "alice",
   },
 ];
 
@@ -62,14 +61,14 @@ describe("AuditLogView", () => {
     expect(screen.getByText("Household Audit Log")).toBeInTheDocument();
     await waitFor(() => {
       expect(screen.getByText("auth.login.success")).toBeInTheDocument();
-      expect(screen.getByText("Family Grocery List")).toBeInTheDocument();
+      expect(screen.getByText("invite.accepted")).toBeInTheDocument();
     });
 
     const user = userEvent.setup();
-    await user.selectOptions(screen.getByLabelText("Category"), "note");
+    await user.selectOptions(screen.getByLabelText("Category"), "security");
     await waitFor(() => {
       expect(fetchMock).toHaveBeenCalledWith(
-        expect.stringContaining("/api/audit?category=note"),
+        expect.stringContaining("/api/audit?category=security"),
         expect.any(Object),
       );
     });
@@ -82,16 +81,16 @@ describe("AuditLogView", () => {
       );
     });
 
-    await user.type(screen.getByLabelText("Action"), "note.updated");
+    await user.type(screen.getByLabelText("Action"), "invite.accepted");
     await waitFor(() => {
       expect(fetchMock).toHaveBeenCalledWith(
-        expect.stringContaining("action=note.updated"),
+        expect.stringContaining("action=invite.accepted"),
         expect.any(Object),
       );
     });
   });
 
-  it("renders Member view for own security events and shared-item edit history without Admin member filter", async () => {
+  it("renders Member view for own security events without Admin member filter", async () => {
     const fetchMock = vi.fn().mockResolvedValue(
       new Response(JSON.stringify({ entries: [sampleEntries[1]] }), {
         status: 200,
@@ -106,8 +105,8 @@ describe("AuditLogView", () => {
     expect(screen.queryByLabelText("Member")).not.toBeInTheDocument();
 
     await waitFor(() => {
-      expect(screen.getByText("note.updated")).toBeInTheDocument();
-      expect(screen.getByText("Family Grocery List")).toBeInTheDocument();
+      expect(screen.getByText("invite.accepted")).toBeInTheDocument();
+      expect(screen.getAllByText("alice")).toHaveLength(2);
     });
   });
 });
