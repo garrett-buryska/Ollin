@@ -247,8 +247,9 @@ func isBrowserNavigation(r *http.Request) bool {
 }
 
 func buildLoginRedirectURL(r *http.Request, cfg config.Config) string {
-	loginBase := cfg.OllinOrigin() + "/login"
-	if cfg.OllinOrigin() == "" {
+	ollinOrigin := cfg.OllinOrigin()
+	loginBase := ollinOrigin + "/login"
+	if ollinOrigin == "" {
 		loginBase = "/login"
 	}
 
@@ -259,7 +260,7 @@ func buildLoginRedirectURL(r *http.Request, cfg config.Config) string {
 
 	proto := strings.ToLower(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")))
 	if proto == "" {
-		if d := strings.TrimSpace(cfg.Domain); d != "" && !strings.EqualFold(d, "localhost") {
+		if strings.HasPrefix(ollinOrigin, "https://") {
 			proto = "https"
 		} else {
 			proto = "http"
