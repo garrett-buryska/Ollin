@@ -196,17 +196,13 @@ func (h *Handler) TOTPEnrollSetup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	secret, otpauthURL, qrDataURL, err := h.generateAndStorePendingTOTP(r.Context(), info.Member)
+	setup, err := h.generateAndStorePendingTOTP(r.Context(), info.Member)
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "failed to generate TOTP setup")
 		return
 	}
 
-	writeJSON(w, http.StatusOK, map[string]string{
-		"secret":      secret,
-		"otpauth_url": otpauthURL,
-		"qr_data_url": qrDataURL,
-	})
+	writeJSON(w, http.StatusOK, setup)
 }
 
 // TOTPEnrollVerify validates the initial TOTP code, enables 2FA, generates backup codes, and upgrades the session.
@@ -224,19 +220,12 @@ func (h *Handler) TOTPEnrollVerify(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var pendingSecret *string
-	if err := h.pool.QueryRow(r.Context(), `
-		SELECT totp_pending_secret FROM members WHERE id = $1
-	`, info.Member.ID).Scan(&pendingSecret); err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "database error")
-		return
-	}
-	if pendingSecret == nil || !totp.Validate(strings.TrimSpace(req.Code), *pendingSecret) {
-		writeJSONError(w, http.StatusUnauthorized, "invalid TOTP code")
+	pendingSecret, ok := h.verifyPendingTOTP(w, r, info.Member.ID, req.Code)
+	if !ok {
 		return
 	}
 
-	codes, expiresAt, err := h.activatePendingTOTP(r.Context(), info.Member.ID, *pendingSecret, info.TokenHash)
+	codes, expiresAt, err := h.activatePendingTOTP(r.Context(), info.Member.ID, pendingSecret, info.TokenHash)
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "failed to complete enrollment")
 		return
@@ -344,17 +333,13 @@ func (h *Handler) TOTPRotateSetup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	secret, otpauthURL, qrDataURL, err := h.generateAndStorePendingTOTP(r.Context(), info.Member)
+	setup, err := h.generateAndStorePendingTOTP(r.Context(), info.Member)
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "failed to generate TOTP setup")
 		return
 	}
 
-	writeJSON(w, http.StatusOK, map[string]string{
-		"secret":      secret,
-		"otpauth_url": otpauthURL,
-		"qr_data_url": qrDataURL,
-	})
+	writeJSON(w, http.StatusOK, setup)
 }
 
 // TOTPRotateConfirm re-authenticates by password, verifies a code from the new secret, and replaces TOTP + backup codes.
@@ -377,19 +362,12 @@ func (h *Handler) TOTPRotateConfirm(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var pendingSecret *string
-	if err := h.pool.QueryRow(r.Context(), `
-		SELECT totp_pending_secret FROM members WHERE id = $1
-	`, info.Member.ID).Scan(&pendingSecret); err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "database error")
-		return
-	}
-	if pendingSecret == nil || !totp.Validate(strings.TrimSpace(req.Code), *pendingSecret) {
-		writeJSONError(w, http.StatusUnauthorized, "invalid TOTP code")
+	pendingSecret, ok := h.verifyPendingTOTP(w, r, info.Member.ID, req.Code)
+	if !ok {
 		return
 	}
 
-	codes, _, err := h.activatePendingTOTP(r.Context(), info.Member.ID, *pendingSecret, "")
+	codes, _, err := h.activatePendingTOTP(r.Context(), info.Member.ID, pendingSecret, "")
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "failed to rotate TOTP secret")
 		return
@@ -398,6 +376,21 @@ func (h *Handler) TOTPRotateConfirm(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"recovery_codes": codes,
 	})
+}
+
+func (h *Handler) verifyPendingTOTP(w http.ResponseWriter, r *http.Request, memberID, code string) (string, bool) {
+	var pendingSecret *string
+	if err := h.pool.QueryRow(r.Context(), `
+		SELECT totp_pending_secret FROM members WHERE id = $1
+	`, memberID).Scan(&pendingSecret); err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "database error")
+		return "", false
+	}
+	if pendingSecret == nil || !totp.Validate(strings.TrimSpace(code), *pendingSecret) {
+		writeJSONError(w, http.StatusUnauthorized, "invalid TOTP code")
+		return "", false
+	}
+	return *pendingSecret, true
 }
 
 func (h *Handler) verifyMemberPassword(w http.ResponseWriter, r *http.Request, memberID, password string) bool {
@@ -451,27 +444,37 @@ func (h *Handler) activatePendingTOTP(ctx context.Context, memberID, pendingSecr
 	return codes, expiresAt, nil
 }
 
-func (h *Handler) generateAndStorePendingTOTP(ctx context.Context, member Member) (secret, otpauthURL, qrDataURL string, err error) {
+type totpSetup struct {
+	Secret     string `json:"secret"`
+	OtpauthURL string `json:"otpauth_url"`
+	QRDataURL  string `json:"qr_data_url"`
+}
+
+func (h *Handler) generateAndStorePendingTOTP(ctx context.Context, member Member) (totpSetup, error) {
 	key, err := totp.Generate(totp.GenerateOpts{
 		Issuer:      "Ollin",
 		AccountName: member.Username,
 	})
 	if err != nil {
-		return "", "", "", err
+		return totpSetup{}, err
 	}
 
 	pngBytes, err := qrcode.Encode(key.URL(), qrcode.Medium, 200)
 	if err != nil {
-		return "", "", "", err
+		return totpSetup{}, err
 	}
 
 	if _, err := h.pool.Exec(ctx, `
 		UPDATE members SET totp_pending_secret = $1, updated_at = now() WHERE id = $2
 	`, key.Secret(), member.ID); err != nil {
-		return "", "", "", err
+		return totpSetup{}, err
 	}
 
-	return key.Secret(), key.URL(), "data:image/png;base64," + base64.StdEncoding.EncodeToString(pngBytes), nil
+	return totpSetup{
+		Secret:     key.Secret(),
+		OtpauthURL: key.URL(),
+		QRDataURL:  "data:image/png;base64," + base64.StdEncoding.EncodeToString(pngBytes),
+	}, nil
 }
 
 func replaceRecoveryCodes(ctx context.Context, tx pgx.Tx, memberID string) ([]string, error) {

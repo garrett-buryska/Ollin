@@ -14,6 +14,38 @@ interface TotpSetupData {
   qr_data_url: string;
 }
 
+async function postJSON<T>(url: string, body: unknown, fallbackError: string): Promise<T> {
+  const res = await fetch(url, {
+    method: "POST",
+    credentials: "same-origin",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) {
+    const errBody = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(errBody.error ?? fallbackError);
+  }
+  return (await res.json()) as T;
+}
+
+function TotpQrCard({ setup, alt }: { setup: TotpSetupData; alt: string }) {
+  return (
+    <div className="flex flex-col items-center gap-3 rounded-xl border border-stone-200 bg-stone-50 p-4">
+      <img
+        src={setup.qr_data_url}
+        alt={alt}
+        className="h-44 w-44 rounded-lg border border-stone-200 bg-white p-1"
+      />
+      <div className="text-center">
+        <p className="text-xs text-stone-500">Manual setup key</p>
+        <code className="mt-0.5 block break-all font-mono text-xs font-medium text-stone-800">
+          {setup.secret}
+        </code>
+      </div>
+    </div>
+  );
+}
+
 export function RecoveryCodesPanel({
   codes,
   title,
@@ -36,7 +68,7 @@ export function RecoveryCodesPanel({
 
       <ul className="grid grid-cols-2 gap-2 rounded-xl border border-stone-200 bg-stone-50 p-4 font-mono text-sm text-stone-900">
         {codes.map((code) => (
-          <li key={code} className="rounded bg-white px-2.5 py-1.5 text-center border border-stone-200">
+          <li key={code} className="rounded border border-stone-200 bg-white px-2.5 py-1.5 text-center">
             {code}
           </li>
         ))}
@@ -97,22 +129,15 @@ export function TotpEnrollmentScreen({
     setError(null);
     setSubmitting(true);
     try {
-      const res = await fetch("/api/auth/totp/enroll/verify", {
-        method: "POST",
-        credentials: "same-origin",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ code }),
-      });
-      if (!res.ok) {
-        const body = (await res.json().catch(() => ({}))) as { error?: string };
-        setError(body.error ?? "Verification failed");
-        return;
-      }
-      const data = (await res.json()) as { member: Member; recovery_codes: string[] };
+      const data = await postJSON<{ member: Member; recovery_codes: string[] }>(
+        "/api/auth/totp/enroll/verify",
+        { code },
+        "Verification failed",
+      );
       setEnrolledMember(data.member);
       setRecoveryCodes(data.recovery_codes);
-    } catch {
-      setError("Unable to reach server");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Unable to reach server");
     } finally {
       setSubmitting(false);
     }
@@ -151,21 +176,7 @@ export function TotpEnrollmentScreen({
           </div>
         ) : (
           <form onSubmit={handleVerify} className="mt-6 space-y-5">
-            {setup && (
-              <div className="flex flex-col items-center gap-3 rounded-xl border border-stone-200 bg-stone-50 p-4">
-                <img
-                  src={setup.qr_data_url}
-                  alt="TOTP QR Code"
-                  className="h-44 w-44 rounded-lg border border-stone-200 bg-white p-1"
-                />
-                <div className="text-center">
-                  <p className="text-xs text-stone-500">Manual setup key</p>
-                  <code className="mt-0.5 block break-all font-mono text-xs font-medium text-stone-800">
-                    {setup.secret}
-                  </code>
-                </div>
-              </div>
-            )}
+            {setup && <TotpQrCard setup={setup} alt="TOTP QR Code" />}
 
             <div>
               <label htmlFor="enroll-code" className="block text-sm font-medium text-stone-700">
@@ -223,21 +234,14 @@ export function TotpVerifyScreen({
     setError(null);
     setSubmitting(true);
     try {
-      const res = await fetch("/api/auth/totp/verify", {
-        method: "POST",
-        credentials: "same-origin",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ code }),
-      });
-      if (!res.ok) {
-        const body = (await res.json().catch(() => ({}))) as { error?: string };
-        setError(body.error ?? "Verification failed");
-        return;
-      }
-      const data = (await res.json()) as { member: Member };
+      const data = await postJSON<{ member: Member }>(
+        "/api/auth/totp/verify",
+        { code },
+        "Verification failed",
+      );
       onVerified(data.member);
-    } catch {
-      setError("Unable to reach server");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Unable to reach server");
     } finally {
       setSubmitting(false);
     }
@@ -312,20 +316,15 @@ export function SecuritySettingsView({ onBack }: { onBack: () => void }) {
     setError(null);
     setSubmitting(true);
     try {
-      const res = await fetch("/api/auth/totp/rotate/setup", {
-        method: "POST",
-        credentials: "same-origin",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ password }),
-      });
-      if (!res.ok) {
-        const body = (await res.json().catch(() => ({}))) as { error?: string };
-        setError(body.error ?? "Re-authentication failed");
-        return;
-      }
-      setSetup((await res.json()) as TotpSetupData);
-    } catch {
-      setError("Unable to reach server");
+      setSetup(
+        await postJSON<TotpSetupData>(
+          "/api/auth/totp/rotate/setup",
+          { password },
+          "Re-authentication failed",
+        ),
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Unable to reach server");
     } finally {
       setSubmitting(false);
     }
@@ -336,24 +335,17 @@ export function SecuritySettingsView({ onBack }: { onBack: () => void }) {
     setError(null);
     setSubmitting(true);
     try {
-      const res = await fetch("/api/auth/totp/rotate/confirm", {
-        method: "POST",
-        credentials: "same-origin",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ password, code }),
-      });
-      if (!res.ok) {
-        const body = (await res.json().catch(() => ({}))) as { error?: string };
-        setError(body.error ?? "Rotation failed");
-        return;
-      }
-      const data = (await res.json()) as { recovery_codes: string[] };
+      const data = await postJSON<{ recovery_codes: string[] }>(
+        "/api/auth/totp/rotate/confirm",
+        { password, code },
+        "Rotation failed",
+      );
       setRecoveryCodes(data.recovery_codes);
       setSetup(null);
       setPassword("");
       setCode("");
-    } catch {
-      setError("Unable to reach server");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Unable to reach server");
     } finally {
       setSubmitting(false);
     }
@@ -429,14 +421,7 @@ export function SecuritySettingsView({ onBack }: { onBack: () => void }) {
               </p>
             </div>
 
-            <div className="flex flex-col items-center gap-3 rounded-xl border border-stone-200 bg-stone-50 p-4">
-              <img
-                src={setup.qr_data_url}
-                alt="New TOTP QR Code"
-                className="h-44 w-44 rounded-lg border border-stone-200 bg-white p-1"
-              />
-              <code className="break-all font-mono text-xs font-medium text-stone-800">{setup.secret}</code>
-            </div>
+            <TotpQrCard setup={setup} alt="New TOTP QR Code" />
 
             <div>
               <label htmlFor="rotate-code" className="block text-sm font-medium text-stone-700">
