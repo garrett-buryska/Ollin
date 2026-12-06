@@ -38,7 +38,7 @@ func TestLoadAuditRetentionDays(t *testing.T) {
 		}
 	})
 
-		t.Run("rejects negative or non-numeric values", func(t *testing.T) {
+	t.Run("rejects negative or non-numeric values", func(t *testing.T) {
 		for _, val := range []string{"-5", "abc"} {
 			t.Setenv("AUDIT_RETENTION_DAYS", val)
 			if _, err := Load(); err == nil {

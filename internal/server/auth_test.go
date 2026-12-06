@@ -353,6 +353,20 @@ func TestDomainSessionCookieLoginAndLogout(t *testing.T) {
 		if cookie == nil || cookie.Domain != "localhost" || !cookie.HttpOnly || cookie.SameSite != http.SameSiteLaxMode || cookie.Secure {
 			t.Fatalf("unexpected cookie attributes: %+v", cookie)
 		}
+
+		logoutReq := httptest.NewRequest(http.MethodPost, "/api/auth/logout", nil)
+		logoutReq.Header.Set("Origin", "http://notes.localhost:8080")
+		logoutReq.AddCookie(cookie)
+		logoutRec := httptest.NewRecorder()
+		handler.ServeHTTP(logoutRec, logoutReq)
+		if logoutRec.Code != http.StatusNoContent {
+			t.Fatalf("logout expected 204, got %d: %s", logoutRec.Code, logoutRec.Body.String())
+		}
+
+		cleared := findSessionCookie(t, logoutRec)
+		if cleared == nil || cleared.Domain != "localhost" || cleared.MaxAge >= 0 {
+			t.Fatalf("expected cleared cookie with Domain=localhost and MaxAge < 0, got %+v", cleared)
+		}
 	})
 }
 
@@ -750,4 +764,3 @@ func TestTOTPSecretRotationRequiresReauthAndInvalidatesOldCredentials(t *testing
 		t.Fatalf("expected new TOTP secret to succeed, got %d: %s", okRec.Code, okRec.Body.String())
 	}
 }
-

@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -82,6 +83,17 @@ func (c Config) CookieDomain() string {
 	return "." + d
 }
 
+// EffectiveRPID returns the configured RPID, or derives it from Domain or Origin.
+func (c Config) EffectiveRPID() string {
+	if rpID := strings.TrimSpace(c.RPID); rpID != "" {
+		return rpID
+	}
+	if d := normalizeDomain(c.Domain); d != "" {
+		return d
+	}
+	return DefaultRPID(c.Origin)
+}
+
 // EffectiveOrigins returns all allowed origins for the configured suite or single-origin deployment.
 func (c Config) EffectiveOrigins() []string {
 	d := normalizeDomain(c.Domain)
@@ -93,7 +105,9 @@ func (c Config) EffectiveOrigins() []string {
 	}
 
 	origins := deriveSuiteOrigins(d, c.Addr)
-	if c.Origin != "" && !containsFold(origins, c.Origin) {
+	if c.Origin != "" && !slices.ContainsFunc(origins, func(s string) bool {
+		return strings.EqualFold(s, c.Origin)
+	}) {
 		origins = append(origins, c.Origin)
 	}
 	return origins
@@ -122,15 +136,6 @@ func portFromAddr(addr string) string {
 		return port
 	}
 	return "8080"
-}
-
-func containsFold(items []string, target string) bool {
-	for _, item := range items {
-		if strings.EqualFold(item, target) {
-			return true
-		}
-	}
-	return false
 }
 
 // DefaultRPID derives a WebAuthn Relying Party ID from an origin URL, falling back to "localhost".

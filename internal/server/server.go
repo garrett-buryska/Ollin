@@ -3,6 +3,7 @@ package server
 import (
 	"io/fs"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/garrett-buryska/ollin/internal/audit"
@@ -79,14 +80,9 @@ func requireSameOrigin(allowedOrigins []string, next http.Handler) http.Handler 
 		}
 
 		if origin := r.Header.Get("Origin"); origin != "" && len(allowedOrigins) > 0 {
-			allowed := false
-			for _, candidate := range allowedOrigins {
-				if strings.EqualFold(origin, candidate) {
-					allowed = true
-					break
-				}
-			}
-			if !allowed {
+			if !slices.ContainsFunc(allowedOrigins, func(candidate string) bool {
+				return strings.EqualFold(origin, candidate)
+			}) {
 				http.Error(w, `{"error":"origin not allowed"}`, http.StatusForbidden)
 				return
 			}
