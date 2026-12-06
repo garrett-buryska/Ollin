@@ -15,6 +15,7 @@ export type AttachedApp = {
   database_name?: string;
   database_user?: string;
   auth_mode: string;
+  inject_launcher?: boolean;
   env_config?: Record<string, string>;
   status: string;
   url: string;
@@ -387,6 +388,19 @@ export function AppsAdmin({ onBack }: AppsAdminProps) {
       `/api/admin/apps/${encodeURIComponent(appId)}/${action}`,
       { method: "POST" },
       `Failed to ${action} App`,
+    );
+  }
+
+  function handleToggleInjectLauncher(app: AttachedApp) {
+    return runAppMutation(
+      app.id,
+      `/api/admin/apps/${encodeURIComponent(app.id)}/launcher`,
+      {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ inject_launcher: !app.inject_launcher }),
+      },
+      "Failed to update launcher injection",
     );
   }
 
@@ -953,6 +967,16 @@ export function AppsAdmin({ onBack }: AppsAdminProps) {
                       {app.image} · {app.subdomain} (127.0.0.1:{app.host_port} → {app.container_port}) · {app.auth_mode}
                       {app.database_name ? ` · db: ${app.database_name}` : ""}
                     </p>
+                    <label className="mt-1.5 inline-flex items-center gap-2 text-xs text-stone-700">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(app.inject_launcher)}
+                        disabled={busyAppId === app.id}
+                        onChange={() => handleToggleInjectLauncher(app)}
+                        className="h-3.5 w-3.5 rounded border-stone-300"
+                      />
+                      Inject Launcher
+                    </label>
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
                     <a

@@ -12,10 +12,11 @@ import (
 
 // CaddyRoute describes a virtual host route in Caddy protected by Ollin forward_auth.
 type CaddyRoute struct {
-	ID       string
-	Host     string
-	Upstream string
-	AuthMode AuthMode
+	ID             string
+	Host           string
+	Upstream       string
+	AuthMode       AuthMode
+	InjectLauncher bool
 }
 
 // CaddyClient abstracts host Caddy Admin API route management.
@@ -171,9 +172,16 @@ func buildCaddyRouteJSON(route CaddyRoute, ollinUpstream string) map[string]any 
 			{
 				"handler": "reverse_proxy",
 				"upstreams": []map[string]string{
-					{"dial": route.Upstream},
+					{"dial": appUpstreamDial(route, ollinUpstream)},
 				},
 			},
 		},
 	}
+}
+
+func appUpstreamDial(route CaddyRoute, ollinUpstream string) string {
+	if route.InjectLauncher {
+		return ollinUpstream
+	}
+	return route.Upstream
 }

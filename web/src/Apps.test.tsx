@@ -819,4 +819,67 @@ describe("Apps Admin & Member Launcher", () => {
       icon: "/logo.svg",
     });
   });
+
+  it("allows an Admin to toggle inject_launcher on an attached App", async () => {
+    const appRecord = {
+      id: "app-1",
+      slug: "whoami",
+      subdomain: "whoami",
+      name: "Whoami",
+      image: "traefik/whoami:latest",
+      source_type: "oci",
+      host_port: 8081,
+      container_port: 80,
+      auth_mode: "proxy_only",
+      inject_launcher: true,
+      status: "running",
+      url: "https://whoami.example.com",
+    };
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url === "/api/auth/me") {
+        return new Response(
+          JSON.stringify({
+            member: { id: "m-1", username: "admin", role: "admin" },
+            status: "authenticated",
+          }),
+          { status: 200 },
+        );
+      }
+      if (url === "/api/apps" || url === "/api/admin/catalog") {
+        return new Response(JSON.stringify({ apps: [], entries: [] }), { status: 200 });
+      }
+      if (url === "/api/admin/apps" && (!init?.method || init.method === "GET")) {
+        return new Response(JSON.stringify({ apps: [appRecord] }), { status: 200 });
+      }
+      if (url === "/api/admin/apps/app-1/launcher" && init?.method === "PUT") {
+        const body = JSON.parse(String(init.body)) as { inject_launcher: boolean };
+        return new Response(
+          JSON.stringify({ app: { ...appRecord, inject_launcher: body.inject_launcher } }),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify({ error: "not found" }), { status: 404 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.click(await screen.findByRole("button", { name: /^apps$/i }));
+    const toggle = await screen.findByRole("checkbox", { name: /inject launcher/i });
+    expect(toggle).toBeChecked();
+
+    await user.click(toggle);
+
+    await waitFor(() => {
+      expect(toggle).not.toBeChecked();
+    });
+    const putCall = fetchMock.mock.calls.find(
+      ([url, init]) => url === "/api/admin/apps/app-1/launcher" && init?.method === "PUT",
+    );
+    expect(putCall).toBeDefined();
+    expect(JSON.parse(String(putCall?.[1]?.body))).toEqual({ inject_launcher: false });
+  });
 });

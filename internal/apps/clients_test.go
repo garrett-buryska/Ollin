@@ -277,3 +277,54 @@ func TestHTTPCaddyClientUpsertIdempotent(t *testing.T) {
 		t.Fatal("expected route to be removed")
 	}
 }
+
+func TestHTTPCaddyClientInjectLauncherUpstream(t *testing.T) {
+	var lastRoute map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := json.NewDecoder(r.Body).Decode(&lastRoute); err != nil {
+			t.Fatalf("decode caddy payload: %v", err)
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	client := apps.NewHTTPCaddyClientWithHTTP(server.Client(), server.URL, "127.0.0.1:8080")
+
+	getSecondUpstreamDial := func() string {
+		handleList, _ := lastRoute["handle"].([]any)
+		if len(handleList) < 2 {
+			t.Fatalf("expected 2 handlers in Caddy route, got %d", len(handleList))
+		}
+		proxy, _ := handleList[1].(map[string]any)
+		upstreams, _ := proxy["upstreams"].([]any)
+		first, _ := upstreams[0].(map[string]any)
+		dial, _ := first["dial"].(string)
+		return dial
+	}
+
+	// Disabled: routes directly to App container upstream.
+	if err := client.UpsertAppRoute(context.Background(), apps.CaddyRoute{
+		ID:             "ollin_app_notes",
+		Host:           "notes.example.com",
+		Upstream:       "127.0.0.1:8081",
+		InjectLauncher: false,
+	}); err != nil {
+		t.Fatalf("UpsertAppRoute(false): %v", err)
+	}
+	if got := getSecondUpstreamDial(); got != "127.0.0.1:8081" {
+		t.Fatalf("InjectLauncher=false dial = %q, want 127.0.0.1:8081", got)
+	}
+
+	// Enabled: routes through Ollin Core injection proxy upstream.
+	if err := client.UpsertAppRoute(context.Background(), apps.CaddyRoute{
+		ID:             "ollin_app_whoami",
+		Host:           "whoami.example.com",
+		Upstream:       "127.0.0.1:8082",
+		InjectLauncher: true,
+	}); err != nil {
+		t.Fatalf("UpsertAppRoute(true): %v", err)
+	}
+	if got := getSecondUpstreamDial(); got != "127.0.0.1:8080" {
+		t.Fatalf("InjectLauncher=true dial = %q, want 127.0.0.1:8080", got)
+	}
+}

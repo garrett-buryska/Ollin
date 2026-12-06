@@ -43,10 +43,11 @@ func (m *Manager) AdminAttachHandler(requireAdmin AuthFunc) http.HandlerFunc {
 		)
 		if strings.TrimSpace(in.ManifestURL) != "" {
 			app, err = m.AttachFromManifest(r.Context(), actor, AttachManifestInput{
-				ManifestURL: in.ManifestURL,
-				SourceType:  in.SourceType,
-				Subdomain:   in.Subdomain,
-				Env:         in.Env,
+				ManifestURL:    in.ManifestURL,
+				SourceType:     in.SourceType,
+				Subdomain:      in.Subdomain,
+				InjectLauncher: in.InjectLauncher,
+				Env:            in.Env,
 			})
 		} else {
 			app, err = m.AttachRawOCI(r.Context(), actor, in.AttachRawOCIInput)
@@ -325,6 +326,29 @@ func writeJSON(w http.ResponseWriter, status int, payload any) {
 
 func writeJSONError(w http.ResponseWriter, status int, msg string) {
 	writeJSON(w, status, map[string]string{"error": msg})
+}
+
+// AdminUpdateLauncherHandler handles PUT /api/admin/apps/{id}/launcher.
+func (m *Manager) AdminUpdateLauncherHandler(requireAdmin AuthFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		actor, appID, ok := requireAdminWithAppID(w, r, requireAdmin)
+		if !ok {
+			return
+		}
+		var body struct {
+			InjectLauncher *bool `json:"inject_launcher"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&body); err != nil || body.InjectLauncher == nil {
+			writeJSONError(w, http.StatusBadRequest, "inject_launcher boolean is required")
+			return
+		}
+		app, err := m.SetInjectLauncher(r.Context(), actor, appID, *body.InjectLauncher)
+		if err != nil {
+			writeAppError(w, err, "failed to update launcher injection")
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"app": app})
+	}
 }
 
 // AdminUpdateIconHandler handles PUT /api/admin/apps/{id}/icon for uploading an icon file or setting an icon path/URL.

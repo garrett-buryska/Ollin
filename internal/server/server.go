@@ -109,6 +109,7 @@ func NewWithDeps(pool *pgxpool.Pool, cfg config.Config, deps Deps) http.Handler 
 	mux.HandleFunc("POST /api/admin/apps/update-all", appsMgr.AdminUpdateAllHandler(requireAdmin))
 	mux.HandleFunc("POST /api/admin/apps/{id}/rollback", appsMgr.AdminRollbackHandler(requireAdmin))
 	mux.HandleFunc("PUT /api/admin/apps/{id}/env", appsMgr.AdminUpdateEnvHandler(requireAdmin))
+	mux.HandleFunc("PUT /api/admin/apps/{id}/launcher", appsMgr.AdminUpdateLauncherHandler(requireAdmin))
 	mux.HandleFunc("PUT /api/admin/apps/{id}/icon", appsMgr.AdminUpdateIconHandler(requireAdmin))
 	mux.HandleFunc("DELETE /api/admin/apps/{id}/icon", appsMgr.AdminDeleteIconHandler(requireAdmin))
 	mux.HandleFunc("GET /api/admin/apps/{id}/status", appsMgr.AdminStatusHandler(requireAdmin))
@@ -119,7 +120,7 @@ func NewWithDeps(pool *pgxpool.Pool, cfg config.Config, deps Deps) http.Handler 
 
 	mux.Handle("/", spaHandler())
 
-	return requireSameOrigin(cfg.EffectiveOrigins(), mux)
+	return launcherInjectionProxy(cfg, appsMgr, requireSameOrigin(cfg.EffectiveOrigins(), mux))
 }
 
 func withSubdomainCORS(cfg config.Config, next http.HandlerFunc) http.HandlerFunc {

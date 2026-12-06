@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -51,7 +52,7 @@ const (
 
 const appColumns = `id::text, slug, subdomain, name, description, version, image, previous_image, source_type,
 	manifest_url, icon, icon_content_type, container_id, host_port, container_port, healthcheck,
-	database_name, database_user, auth_mode, env_config, volumes, status, created_at, updated_at`
+	database_name, database_user, auth_mode, inject_launcher, env_config, volumes, status, created_at, updated_at`
 
 var (
 	subdomainPattern = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
@@ -88,8 +89,9 @@ type App struct {
 	Healthcheck   string            `json:"healthcheck,omitempty"`
 	DatabaseName  string            `json:"database_name,omitempty"`
 	DatabaseUser  string            `json:"database_user,omitempty"`
-	AuthMode      AuthMode          `json:"auth_mode"`
-	EnvConfig     map[string]string `json:"env_config,omitempty"`
+	AuthMode       AuthMode          `json:"auth_mode"`
+	InjectLauncher bool              `json:"inject_launcher"`
+	EnvConfig      map[string]string `json:"env_config,omitempty"`
 	Volumes       []string          `json:"volumes,omitempty"`
 	Status        Status            `json:"status"`
 	URL           string            `json:"url"`
@@ -104,8 +106,9 @@ type AttachRawOCIInput struct {
 	Image         string            `json:"image"`
 	ContainerPort int               `json:"container_port"`
 	Database      string            `json:"database,omitempty"`
-	AuthMode      AuthMode          `json:"auth_mode,omitempty"`
-	Icon          string            `json:"icon,omitempty"`
+	AuthMode       AuthMode          `json:"auth_mode,omitempty"`
+	InjectLauncher *bool             `json:"inject_launcher,omitempty"`
+	Icon           string            `json:"icon,omitempty"`
 	Env           map[string]string `json:"env,omitempty"`
 	Volumes       []string          `json:"volumes,omitempty"`
 }
@@ -123,8 +126,9 @@ const (
 type AttachManifestInput struct {
 	ManifestURL string            `json:"manifest_url"`
 	SourceType  SourceType        `json:"source_type,omitempty"`
-	Subdomain   string            `json:"subdomain,omitempty"`
-	Env         map[string]string `json:"env,omitempty"`
+	Subdomain      string            `json:"subdomain,omitempty"`
+	InjectLauncher *bool             `json:"inject_launcher,omitempty"`
+	Env            map[string]string `json:"env,omitempty"`
 }
 
 type attachSpec struct {
@@ -140,8 +144,9 @@ type attachSpec struct {
 	ContainerPort int
 	Healthcheck   string
 	Database      string
-	AuthMode      AuthMode
-	Env           map[string]string
+	AuthMode       AuthMode
+	InjectLauncher bool
+	Env            map[string]string
 	Volumes       []string
 }
 
@@ -186,18 +191,23 @@ func (m *Manager) AttachRawOCI(ctx context.Context, actor Actor, in AttachRawOCI
 	if err != nil {
 		return App{}, fmt.Errorf("%w: %v", errValidation, err)
 	}
+	injectLauncher := true
+	if in.InjectLauncher != nil {
+		injectLauncher = *in.InjectLauncher
+	}
 	return m.attachNormalized(ctx, actor, attachSpec{
-		Slug:          norm.Subdomain,
-		Subdomain:     norm.Subdomain,
-		Name:          norm.Name,
-		Image:         norm.Image,
-		SourceType:    SourceTypeOCI,
-		Icon:          norm.Icon,
-		ContainerPort: norm.ContainerPort,
-		Database:      norm.Database,
-		AuthMode:      norm.AuthMode,
-		Env:           norm.Env,
-		Volumes:       norm.Volumes,
+		Slug:           norm.Subdomain,
+		Subdomain:      norm.Subdomain,
+		Name:           norm.Name,
+		Image:          norm.Image,
+		SourceType:     SourceTypeOCI,
+		Icon:           norm.Icon,
+		ContainerPort:  norm.ContainerPort,
+		Database:       norm.Database,
+		AuthMode:       norm.AuthMode,
+		InjectLauncher: injectLauncher,
+		Env:            norm.Env,
+		Volumes:        norm.Volumes,
 	})
 }
 
@@ -230,22 +240,27 @@ func (m *Manager) AttachFromManifest(ctx context.Context, actor Actor, in Attach
 		return App{}, fmt.Errorf("%w: %v", errValidation, err)
 	}
 
+	injectLauncher := false
+	if in.InjectLauncher != nil {
+		injectLauncher = *in.InjectLauncher
+	}
 	return m.attachNormalized(ctx, actor, attachSpec{
-		Slug:          manifest.Slug,
-		Subdomain:     sub,
-		Name:          manifest.Name,
-		Description:   manifest.Description,
-		Version:       manifest.Version,
-		Image:         manifest.Image,
-		SourceType:    sourceType,
-		ManifestURL:   resolvedURL,
-		Icon:          manifest.Icon,
-		ContainerPort: manifest.Port,
-		Healthcheck:   manifest.Healthcheck,
-		Database:      manifest.Database,
-		AuthMode:      manifest.AuthMode,
-		Env:           mergedEnv,
-		Volumes:       manifest.Volumes,
+		Slug:           manifest.Slug,
+		Subdomain:      sub,
+		Name:           manifest.Name,
+		Description:    manifest.Description,
+		Version:        manifest.Version,
+		Image:          manifest.Image,
+		SourceType:     sourceType,
+		ManifestURL:    resolvedURL,
+		Icon:           manifest.Icon,
+		ContainerPort:  manifest.Port,
+		Healthcheck:    manifest.Healthcheck,
+		Database:       manifest.Database,
+		AuthMode:       manifest.AuthMode,
+		InjectLauncher: injectLauncher,
+		Env:            mergedEnv,
+		Volumes:        manifest.Volumes,
 	})
 }
 
@@ -323,7 +338,7 @@ func (m *Manager) attachNormalized(ctx context.Context, actor Actor, in attachSp
 		return App{}, fmt.Errorf("%w: start container: %v", errOrchestration, err)
 	}
 
-	route := m.appRoute(in.Subdomain, hostPort, in.AuthMode)
+	route := m.appRoute(in.Subdomain, hostPort, in.AuthMode, in.InjectLauncher)
 	if err := m.caddy.UpsertAppRoute(ctx, route); err != nil {
 		_ = m.docker.StopContainer(context.Background(), containerID)
 		_ = m.docker.RemoveContainer(context.Background(), containerID)
@@ -371,6 +386,51 @@ func (m *Manager) ListAdmin(ctx context.Context) ([]App, error) {
 // ListRunning returns all running Apps for the Member App Launcher.
 func (m *Manager) ListRunning(ctx context.Context) ([]App, error) {
 	return m.listApps(ctx, true)
+}
+
+// ProxyTargetForHost returns the local upstream URL for a running App with inject_launcher
+// enabled whose configured subdomain host matches host.
+func (m *Manager) ProxyTargetForHost(ctx context.Context, host string) (*url.URL, bool) {
+	if m == nil || m.pool == nil {
+		return nil, false
+	}
+	hostname := stripHostPort(host)
+	if hostname == "" {
+		return nil, false
+	}
+
+	rows, err := m.pool.Query(ctx, `
+		SELECT subdomain, host_port
+		FROM installed_apps
+		WHERE status = $1 AND inject_launcher = true
+	`, string(StatusRunning))
+	if err != nil {
+		return nil, false
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var subdomain string
+		var hostPort int
+		if err := rows.Scan(&subdomain, &hostPort); err != nil {
+			return nil, false
+		}
+		if strings.EqualFold(stripHostPort(m.cfg.AppHost(subdomain)), hostname) {
+			return &url.URL{
+				Scheme: "http",
+				Host:   fmt.Sprintf("127.0.0.1:%d", hostPort),
+			}, true
+		}
+	}
+	return nil, false
+}
+
+func stripHostPort(host string) string {
+	h := strings.TrimSpace(host)
+	if parsed, _, err := net.SplitHostPort(h); err == nil {
+		h = parsed
+	}
+	return strings.TrimSuffix(strings.ToLower(h), ".")
 }
 
 // Detach stops and removes an App's container and Caddy route.
@@ -475,7 +535,7 @@ func (m *Manager) ReconcileRoutes(ctx context.Context) error {
 
 	var errs []error
 	for _, app := range appsList {
-		route := m.appRoute(app.Subdomain, app.HostPort, app.AuthMode)
+		route := m.appRoute(app.Subdomain, app.HostPort, app.AuthMode, app.InjectLauncher)
 		if err := m.caddy.UpsertAppRoute(ctx, route); err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", app.Subdomain, err))
 		}
@@ -935,7 +995,7 @@ func (m *Manager) recreateContainer(ctx context.Context, app App, image string, 
 	if startAfterCreate {
 		targetStatus = StatusRunning
 		if m.caddy != nil {
-			if err := m.caddy.UpsertAppRoute(ctx, m.appRoute(app.Subdomain, app.HostPort, app.AuthMode)); err != nil {
+			if err := m.caddy.UpsertAppRoute(ctx, m.appRoute(app.Subdomain, app.HostPort, app.AuthMode, app.InjectLauncher)); err != nil {
 				if m.docker != nil && newContainerID != "" {
 					_ = m.docker.StopContainer(context.Background(), newContainerID)
 					_ = m.docker.RemoveContainer(context.Background(), newContainerID)
@@ -985,7 +1045,7 @@ func (m *Manager) transitionLifecycle(
 	}
 	if m.caddy != nil {
 		if targetStatus == StatusRunning {
-			if err := m.caddy.UpsertAppRoute(ctx, m.appRoute(app.Subdomain, app.HostPort, app.AuthMode)); err != nil {
+			if err := m.caddy.UpsertAppRoute(ctx, m.appRoute(app.Subdomain, app.HostPort, app.AuthMode, app.InjectLauncher)); err != nil {
 				return App{}, fmt.Errorf("%w: sync caddy route: %v", errOrchestration, err)
 			}
 		} else {
@@ -1025,16 +1085,54 @@ func (m *Manager) updateAppStatus(ctx context.Context, appID string, status Stat
 	return m.scanApp(row)
 }
 
-func (m *Manager) appRoute(subdomain string, hostPort int, authMode AuthMode) CaddyRoute {
+func (m *Manager) appRoute(subdomain string, hostPort int, authMode AuthMode, injectLauncher bool) CaddyRoute {
 	if authMode == "" {
 		authMode = AuthModeProxyOnly
 	}
 	return CaddyRoute{
-		ID:       caddyRouteID(subdomain),
-		Host:     m.cfg.AppHost(subdomain),
-		Upstream: fmt.Sprintf("127.0.0.1:%d", hostPort),
-		AuthMode: authMode,
+		ID:             caddyRouteID(subdomain),
+		Host:           m.cfg.AppHost(subdomain),
+		Upstream:       fmt.Sprintf("127.0.0.1:%d", hostPort),
+		AuthMode:       authMode,
+		InjectLauncher: injectLauncher,
 	}
+}
+
+// SetInjectLauncher updates an App's inject_launcher flag and reconciles its Caddy route when running.
+func (m *Manager) SetInjectLauncher(ctx context.Context, actor Actor, appID string, inject bool) (App, error) {
+	row := m.pool.QueryRow(ctx, `
+		UPDATE installed_apps
+		SET inject_launcher = $2, updated_at = now()
+		WHERE id = $1
+		RETURNING `+appColumns, appID, inject)
+	updated, err := m.scanApp(row)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return App{}, errNotFound
+		}
+		return App{}, err
+	}
+
+	if m.caddy != nil && updated.Status == StatusRunning {
+		if err := m.caddy.UpsertAppRoute(ctx, m.appRoute(updated.Subdomain, updated.HostPort, updated.AuthMode, updated.InjectLauncher)); err != nil {
+			return App{}, fmt.Errorf("%w: sync caddy route: %v", errOrchestration, err)
+		}
+	}
+
+	_ = m.audit.Record(ctx, audit.Input{
+		ActorID:       actorIDPtr(actor),
+		ActorUsername: actor.Username,
+		Category:      audit.CategorySecurity,
+		Action:        "admin.app.launcher",
+		TargetType:    "app",
+		TargetID:      updated.ID,
+		TargetLabel:   updated.Subdomain,
+		Metadata: map[string]any{
+			"inject_launcher": updated.InjectLauncher,
+		},
+	})
+
+	return updated, nil
 }
 
 func (m *Manager) insertPullingApp(ctx context.Context, in attachSpec, tokenHash string) (string, int, error) {
@@ -1067,12 +1165,12 @@ func (m *Manager) insertPullingApp(ctx context.Context, in attachSpec, tokenHash
 	err = tx.QueryRow(ctx, `
 		INSERT INTO installed_apps (
 			slug, subdomain, name, description, version, image, source_type, manifest_url, icon,
-			host_port, container_port, healthcheck, auth_mode, env_config, volumes, app_token_hash, status
+			host_port, container_port, healthcheck, auth_mode, inject_launcher, env_config, volumes, app_token_hash, status
 		)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
 		RETURNING id::text
 	`, in.Slug, in.Subdomain, in.Name, in.Description, in.Version, in.Image, string(in.SourceType), in.ManifestURL, in.Icon,
-		hostPort, in.ContainerPort, in.Healthcheck, string(in.AuthMode), envJSON, volJSON, tokenHash, string(StatusPulling)).Scan(&id)
+		hostPort, in.ContainerPort, in.Healthcheck, string(in.AuthMode), in.InjectLauncher, envJSON, volJSON, tokenHash, string(StatusPulling)).Scan(&id)
 	if err != nil {
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
@@ -1136,7 +1234,7 @@ func (m *Manager) scanApp(row pgx.Row) (App, error) {
 		&app.ID, &app.Slug, &app.Subdomain, &app.Name, &app.Description, &app.Version,
 		&app.Image, &app.PreviousImage, &app.SourceType, &app.ManifestURL, &app.Icon, &iconContentType, &app.ContainerID, &app.HostPort,
 		&app.ContainerPort, &app.Healthcheck, &app.DatabaseName, &app.DatabaseUser,
-		&app.AuthMode, &envRaw, &volRaw,
+		&app.AuthMode, &app.InjectLauncher, &envRaw, &volRaw,
 		&app.Status, &app.CreatedAt, &app.UpdatedAt,
 	); err != nil {
 		return App{}, err

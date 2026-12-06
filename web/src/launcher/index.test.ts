@@ -182,4 +182,104 @@ describe("<ollin-app-launcher> Web Component", () => {
     document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
     expect(trigger.getAttribute("aria-expanded")).toBe("false");
   });
+
+  it("allows dragging floating launcher, clamps to viewport, and persists position per-App in localStorage", () => {
+    const storage = createMemoryStorage();
+    vi.stubGlobal("localStorage", storage);
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 800 });
+    Object.defineProperty(window, "innerHeight", { configurable: true, value: 600 });
+
+    const el = document.createElement("ollin-app-launcher") as HTMLElement;
+    el.setAttribute("floating", "");
+    document.body.appendChild(el);
+
+    const trigger = el.shadowRoot!.querySelector("button")!;
+    const startLeft = Number.parseFloat(el.style.left);
+    const startTop = Number.parseFloat(el.style.top);
+    expect(startLeft).toBeGreaterThan(0);
+    expect(startTop).toBeGreaterThan(0);
+
+    // Drag by (-300, -250)
+    trigger.dispatchEvent(pointerEvt("pointerdown", 750, 550));
+    window.dispatchEvent(pointerEvt("pointermove", 450, 300));
+    window.dispatchEvent(pointerEvt("pointerup", 450, 300));
+    trigger.click(); // browser emits click after pointerup; drag must suppress toggle
+
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    expect(Number.parseFloat(el.style.left)).toBe(startLeft - 300);
+    expect(Number.parseFloat(el.style.top)).toBe(startTop - 250);
+
+    const storageKey = `ollin-launcher-pos:${window.location.origin}`;
+    const saved = JSON.parse(storage.getItem(storageKey) || "{}");
+    expect(saved).toEqual({ x: startLeft - 300, y: startTop - 250 });
+
+    // Drag past top-left edge: must clamp to viewport margin (8px)
+    trigger.dispatchEvent(pointerEvt("pointerdown", 450, 300));
+    window.dispatchEvent(pointerEvt("pointermove", -500, -500));
+    window.dispatchEvent(pointerEvt("pointerup", -500, -500));
+    expect(Number.parseFloat(el.style.left)).toBe(8);
+    expect(Number.parseFloat(el.style.top)).toBe(8);
+
+    // Re-mounting restores persisted position
+    el.remove();
+    const el2 = document.createElement("ollin-app-launcher") as HTMLElement;
+    el2.setAttribute("floating", "");
+    document.body.appendChild(el2);
+    expect(Number.parseFloat(el2.style.left)).toBe(8);
+    expect(Number.parseFloat(el2.style.top)).toBe(8);
+  });
+
+  it("opens popover when pointer movement is below drag threshold in floating mode", () => {
+    vi.stubGlobal("localStorage", createMemoryStorage());
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(new Response(JSON.stringify({ apps: [] }), { status: 200 })),
+    );
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 800 });
+    Object.defineProperty(window, "innerHeight", { configurable: true, value: 600 });
+
+    const el = document.createElement("ollin-app-launcher") as HTMLElement;
+    el.setAttribute("floating", "");
+    document.body.appendChild(el);
+
+    const trigger = el.shadowRoot!.querySelector("button")!;
+    trigger.dispatchEvent(pointerEvt("pointerdown", 750, 550));
+    window.dispatchEvent(pointerEvt("pointermove", 752, 551));
+    window.dispatchEvent(pointerEvt("pointerup", 752, 551));
+    trigger.click();
+
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+  });
 });
+
+function createMemoryStorage(): Storage {
+  const store = new Map<string, string>();
+  return {
+    get length() {
+      return store.size;
+    },
+    clear() {
+      store.clear();
+    },
+    getItem(key: string) {
+      return store.get(key) ?? null;
+    },
+    key(index: number) {
+      return Array.from(store.keys())[index] ?? null;
+    },
+    removeItem(key: string) {
+      store.delete(key);
+    },
+    setItem(key: string, value: string) {
+      store.set(key, value);
+    },
+  };
+}
+
+function pointerEvt(type: string, clientX: number, clientY: number): Event {
+  return Object.assign(new Event(type, { bubbles: true, cancelable: true }), {
+    clientX,
+    clientY,
+    pointerId: 1,
+  });
+}

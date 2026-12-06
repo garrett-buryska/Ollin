@@ -99,6 +99,27 @@ const STYLES = `
   outline-offset: 2px;
 }
 
+:host([floating]) {
+  position: fixed;
+  z-index: var(--ollin-launcher-z-index);
+  touch-action: none;
+  user-select: none;
+}
+
+:host([floating]) .trigger {
+  width: 40px;
+  height: 40px;
+  border-radius: 9999px;
+  border-color: var(--ollin-launcher-border);
+  background: var(--ollin-launcher-bg);
+  box-shadow: var(--ollin-launcher-shadow);
+  cursor: grab;
+}
+
+:host([floating][data-dragging="true"]) .trigger {
+  cursor: grabbing;
+}
+
 .popover {
   position: absolute;
   z-index: var(--ollin-launcher-z-index);
@@ -211,9 +232,14 @@ const STYLES = `
 }
 `;
 
+const FLOAT_MARGIN = 8;
+const FLOAT_DEFAULT_INSET = 16;
+const DRAG_THRESHOLD_PX = 5;
+const DEFAULT_TRIGGER_SIZE = 40;
+
 export class OllinAppLauncherElement extends HTMLElement {
   static get observedAttributes(): string[] {
-    return ["theme", "core-url"];
+    return ["theme", "core-url", "floating"];
   }
 
   private root: ShadowRoot;
@@ -226,6 +252,16 @@ export class OllinAppLauncherElement extends HTMLElement {
   private loading = false;
   private errorMsg: string | null = null;
   private fetchSeq = 0;
+  private floatingPos: { x: number; y: number } | null = null;
+  private suppressNextClick = false;
+  private dragState: {
+    pointerId: number;
+    startX: number;
+    startY: number;
+    originX: number;
+    originY: number;
+    dragging: boolean;
+  } | null = null;
 
   private readonly handleDocumentPointerDown = (event: Event) => {
     if (!this.isOpen) return;
@@ -242,8 +278,39 @@ export class OllinAppLauncherElement extends HTMLElement {
   };
 
   private readonly handleViewportChange = () => {
+    if (this.isFloating() && this.floatingPos) {
+      this.applyFloatingPosition(this.floatingPos.x, this.floatingPos.y);
+    }
     if (this.isOpen) {
       this.updatePopoverPlacement();
+    }
+  };
+
+  private readonly handleWindowPointerMove = (event: PointerEvent) => {
+    if (!this.dragState || (event.pointerId ?? 0) !== this.dragState.pointerId) return;
+    const dx = event.clientX - this.dragState.startX;
+    const dy = event.clientY - this.dragState.startY;
+    if (!this.dragState.dragging && Math.hypot(dx, dy) >= DRAG_THRESHOLD_PX) {
+      this.dragState.dragging = true;
+      this.setAttribute("data-dragging", "true");
+      this.triggerEl.setPointerCapture?.(this.dragState.pointerId);
+    }
+    if (this.dragState.dragging) {
+      this.applyFloatingPosition(this.dragState.originX + dx, this.dragState.originY + dy);
+      if (this.isOpen) {
+        this.updatePopoverPlacement();
+      }
+    }
+  };
+
+  private readonly handleWindowPointerUp = (event: PointerEvent) => {
+    if (!this.dragState || (event.pointerId ?? 0) !== this.dragState.pointerId) return;
+    const wasDragging = this.dragState.dragging;
+    this.dragState = null;
+    this.removeAttribute("data-dragging");
+    if (wasDragging) {
+      this.suppressNextClick = true;
+      this.saveFloatingPosition();
     }
   };
 
@@ -264,7 +331,14 @@ export class OllinAppLauncherElement extends HTMLElement {
     this.triggerEl.setAttribute("aria-haspopup", "true");
     this.triggerEl.setAttribute("aria-expanded", "false");
     this.triggerEl.appendChild(createNineDotIcon());
-    this.triggerEl.addEventListener("click", () => this.toggle());
+    this.triggerEl.addEventListener("pointerdown", (event) => this.onTriggerPointerDown(event));
+    this.triggerEl.addEventListener("click", () => {
+      if (this.suppressNextClick) {
+        this.suppressNextClick = false;
+        return;
+      }
+      this.toggle();
+    });
 
     this.popoverEl = document.createElement("div");
     this.popoverEl.className = "popover";
@@ -290,14 +364,21 @@ export class OllinAppLauncherElement extends HTMLElement {
   connectedCallback(): void {
     document.addEventListener("pointerdown", this.handleDocumentPointerDown);
     document.addEventListener("keydown", this.handleDocumentKeyDown);
+    window.addEventListener("pointermove", this.handleWindowPointerMove);
+    window.addEventListener("pointerup", this.handleWindowPointerUp);
+    window.addEventListener("pointercancel", this.handleWindowPointerUp);
     window.addEventListener("resize", this.handleViewportChange);
     window.addEventListener("scroll", this.handleViewportChange, true);
+    this.initFloatingPosition();
     this.renderGrid();
   }
 
   disconnectedCallback(): void {
     document.removeEventListener("pointerdown", this.handleDocumentPointerDown);
     document.removeEventListener("keydown", this.handleDocumentKeyDown);
+    window.removeEventListener("pointermove", this.handleWindowPointerMove);
+    window.removeEventListener("pointerup", this.handleWindowPointerUp);
+    window.removeEventListener("pointercancel", this.handleWindowPointerUp);
     window.removeEventListener("resize", this.handleViewportChange);
     window.removeEventListener("scroll", this.handleViewportChange, true);
   }
@@ -305,7 +386,100 @@ export class OllinAppLauncherElement extends HTMLElement {
   attributeChangedCallback(name: string): void {
     if (name === "core-url" && this.isOpen) {
       void this.fetchApps();
+    } else if (name === "floating" && this.isConnected) {
+      this.initFloatingPosition();
     }
+  }
+
+  private isFloating(): boolean {
+    return this.hasAttribute("floating");
+  }
+
+  private getStorageKey(): string {
+    return `ollin-launcher-pos:${window.location.origin}`;
+  }
+
+  private getTriggerSize(): { width: number; height: number } {
+    const rect = this.triggerEl.getBoundingClientRect();
+    return {
+      width: rect.width > 0 ? rect.width : DEFAULT_TRIGGER_SIZE,
+      height: rect.height > 0 ? rect.height : DEFAULT_TRIGGER_SIZE,
+    };
+  }
+
+  private clampFloatingPosition(x: number, y: number): { x: number; y: number } {
+    const { width, height } = this.getTriggerSize();
+    const maxX = Math.max(FLOAT_MARGIN, window.innerWidth - width - FLOAT_MARGIN);
+    const maxY = Math.max(FLOAT_MARGIN, window.innerHeight - height - FLOAT_MARGIN);
+    return {
+      x: Math.min(Math.max(FLOAT_MARGIN, x), maxX),
+      y: Math.min(Math.max(FLOAT_MARGIN, y), maxY),
+    };
+  }
+
+  private applyFloatingPosition(x: number, y: number): void {
+    const clamped = this.clampFloatingPosition(x, y);
+    this.floatingPos = clamped;
+    this.style.left = `${clamped.x}px`;
+    this.style.top = `${clamped.y}px`;
+  }
+
+  private initFloatingPosition(): void {
+    if (!this.isFloating()) {
+      this.floatingPos = null;
+      this.style.left = "";
+      this.style.top = "";
+      return;
+    }
+
+    let pos: { x: number; y: number } | null = null;
+    try {
+      const raw = localStorage.getItem(this.getStorageKey());
+      if (raw) {
+        const parsed = JSON.parse(raw) as { x?: unknown; y?: unknown };
+        if (typeof parsed.x === "number" && Number.isFinite(parsed.x) && typeof parsed.y === "number" && Number.isFinite(parsed.y)) {
+          pos = { x: parsed.x, y: parsed.y };
+        }
+      }
+    } catch {
+      // Ignore unavailable or malformed localStorage
+    }
+
+    if (!pos) {
+      const { width, height } = this.getTriggerSize();
+      pos = {
+        x: window.innerWidth - width - FLOAT_DEFAULT_INSET,
+        y: window.innerHeight - height - FLOAT_DEFAULT_INSET,
+      };
+    }
+
+    this.applyFloatingPosition(pos.x, pos.y);
+  }
+
+  private saveFloatingPosition(): void {
+    if (!this.floatingPos) return;
+    try {
+      localStorage.setItem(this.getStorageKey(), JSON.stringify(this.floatingPos));
+    } catch {
+      // Ignore storage quota / privacy mode errors
+    }
+  }
+
+  private onTriggerPointerDown(event: PointerEvent): void {
+    if (!this.isFloating()) return;
+    if (event.button !== undefined && event.button !== 0) return;
+    if (!this.floatingPos) {
+      this.initFloatingPosition();
+    }
+    if (!this.floatingPos) return;
+    this.dragState = {
+      pointerId: event.pointerId ?? 0,
+      startX: event.clientX,
+      startY: event.clientY,
+      originX: this.floatingPos.x,
+      originY: this.floatingPos.y,
+      dragging: false,
+    };
   }
 
   private getCoreOrigin(): string {
