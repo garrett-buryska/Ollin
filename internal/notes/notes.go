@@ -126,6 +126,19 @@ func normalizeTags(raw []string) []string {
 	return out
 }
 
+func (h *Handler) fetchAccessibleNote(w http.ResponseWriter, r *http.Request, member auth.Member) (Note, bool) {
+	existing, err := h.fetchNoteByID(r.Context(), r.PathValue("id"))
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && existing.OwnerID != member.ID && existing.Visibility == VisibilityPrivate) {
+		writeJSONError(w, http.StatusNotFound, "note not found")
+		return Note{}, false
+	}
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "database error")
+		return Note{}, false
+	}
+	return existing, true
+}
+
 // List returns all Notes the authenticated Member is authorized to view.
 func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 	member, ok := h.auth.RequireAuthenticated(w, r)
@@ -136,30 +149,18 @@ func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 	tagFilter := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("tag")))
 	searchQuery := strings.TrimSpace(r.URL.Query().Get("q"))
 
-	var (
-		rows pgx.Rows
-		err  error
-	)
-	if searchQuery == "" {
-		rows, err = h.pool.Query(r.Context(), `
-			SELECT `+noteSelectColumns+`
-			FROM notes n
-			JOIN members m ON m.id = n.owner_id
-			WHERE (n.owner_id = $1 OR n.visibility IN ('household_view', 'household_edit'))
-			  AND ($2 = '' OR $2 = ANY(n.tags))
-			ORDER BY n.updated_at DESC, n.created_at DESC
-		`, member.ID, tagFilter)
-	} else {
-		rows, err = h.pool.Query(r.Context(), `
-			SELECT `+noteSelectColumns+`
-			FROM notes n
-			JOIN members m ON m.id = n.owner_id
-			WHERE (n.owner_id = $1 OR n.visibility IN ('household_view', 'household_edit'))
-			  AND ($2 = '' OR $2 = ANY(n.tags))
-			  AND n.search_vector @@ websearch_to_tsquery('english', $3)
-			ORDER BY ts_rank(n.search_vector, websearch_to_tsquery('english', $3)) DESC, n.updated_at DESC, n.created_at DESC
-		`, member.ID, tagFilter, searchQuery)
-	}
+	rows, err := h.pool.Query(r.Context(), `
+		SELECT `+noteSelectColumns+`
+		FROM notes n
+		JOIN members m ON m.id = n.owner_id
+		WHERE (n.owner_id = $1 OR n.visibility IN ('household_view', 'household_edit'))
+		  AND ($2 = '' OR $2 = ANY(n.tags))
+		  AND ($3 = '' OR n.search_vector @@ websearch_to_tsquery('english', $3))
+		ORDER BY
+			CASE WHEN $3 = '' THEN 0 ELSE ts_rank(n.search_vector, websearch_to_tsquery('english', $3)) END DESC,
+			n.updated_at DESC,
+			n.created_at DESC
+	`, member.ID, tagFilter, searchQuery)
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "database error")
 		return
@@ -265,13 +266,8 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	existing, err := h.fetchNoteByID(r.Context(), r.PathValue("id"))
-	if errors.Is(err, pgx.ErrNoRows) || (err == nil && existing.OwnerID != member.ID && existing.Visibility == VisibilityPrivate) {
-		writeJSONError(w, http.StatusNotFound, "note not found")
-		return
-	}
-	if err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "database error")
+	existing, ok := h.fetchAccessibleNote(w, r, member)
+	if !ok {
 		return
 	}
 
@@ -299,7 +295,7 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 		nextTags = normalizeTags(input.Tags)
 	}
 
-	_, err = h.pool.Exec(r.Context(), `
+	_, err := h.pool.Exec(r.Context(), `
 		UPDATE notes
 		SET title = $1, body = $2, visibility = $3, tags = $4, updated_at = now()
 		WHERE id::text = $5
@@ -338,13 +334,8 @@ func (h *Handler) ChangeVisibility(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	existing, err := h.fetchNoteByID(r.Context(), r.PathValue("id"))
-	if errors.Is(err, pgx.ErrNoRows) || (err == nil && existing.OwnerID != member.ID && existing.Visibility == VisibilityPrivate) {
-		writeJSONError(w, http.StatusNotFound, "note not found")
-		return
-	}
-	if err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "database error")
+	existing, ok := h.fetchAccessibleNote(w, r, member)
+	if !ok {
 		return
 	}
 
@@ -378,13 +369,8 @@ func (h *Handler) Delete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	existing, err := h.fetchNoteByID(r.Context(), r.PathValue("id"))
-	if errors.Is(err, pgx.ErrNoRows) || (err == nil && existing.OwnerID != member.ID && existing.Visibility == VisibilityPrivate) {
-		writeJSONError(w, http.StatusNotFound, "note not found")
-		return
-	}
-	if err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "database error")
+	existing, ok := h.fetchAccessibleNote(w, r, member)
+	if !ok {
 		return
 	}
 

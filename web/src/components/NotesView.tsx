@@ -52,6 +52,7 @@ export function NotesView({ currentMemberId, currentMemberRole, onBack }: NotesV
   const [searchInput, setSearchInput] = useState("");
   const [activeQuery, setActiveQuery] = useState("");
   const [activeTag, setActiveTag] = useState("");
+  const [knownTags, setKnownTags] = useState<string[]>([]);
 
   const [saving, setSaving] = useState(false);
   const [updatingVisibility, setUpdatingVisibility] = useState(false);
@@ -86,12 +87,23 @@ export function NotesView({ currentMemberId, currentMemberRole, onBack }: NotesV
       }
       const data = (await res.json()) as { notes: Note[] };
       setNotes(data.notes);
+      setKnownTags((prev) => {
+        const next = new Set(q.trim() || tag.trim() ? prev : []);
+        for (const n of data.notes) {
+          for (const t of n.tags ?? []) {
+            next.add(t);
+          }
+        }
+        return Array.from(next).sort();
+      });
       if (data.notes.length > 0) {
         applySelectedNote(data.notes[0]);
       } else {
         setSelectedId(null);
         if (!q.trim() && !tag.trim()) {
           setIsCreating(true);
+        } else {
+          setIsCreating(false);
         }
       }
     },
@@ -126,7 +138,7 @@ export function NotesView({ currentMemberId, currentMemberRole, onBack }: NotesV
   const canDelete = !isCreating && !!selectedNote && (isOwner || isAdmin);
 
   const availableTags = useMemo(() => {
-    const set = new Set<string>();
+    const set = new Set<string>(knownTags);
     for (const n of notes) {
       for (const t of n.tags ?? []) {
         set.add(t);
@@ -134,7 +146,7 @@ export function NotesView({ currentMemberId, currentMemberRole, onBack }: NotesV
     }
     if (activeTag) set.add(activeTag);
     return Array.from(set).sort();
-  }, [notes, activeTag]);
+  }, [knownTags, notes, activeTag]);
 
   function selectNote(note: Note) {
     applySelectedNote(note);
@@ -281,38 +293,32 @@ export function NotesView({ currentMemberId, currentMemberRole, onBack }: NotesV
     }
   }
 
-  async function handleSearchSubmit(e: FormEvent) {
-    e.preventDefault();
+  async function runFilterFetch(q: string, tag: string) {
     setError(null);
-    setActiveQuery(searchInput);
     try {
-      await fetchNotes(searchInput, activeTag);
+      await fetchNotes(q, tag);
     } catch {
       setError("Unable to reach server");
     }
+  }
+
+  async function handleSearchSubmit(e: FormEvent) {
+    e.preventDefault();
+    setActiveQuery(searchInput);
+    await runFilterFetch(searchInput, activeTag);
   }
 
   async function handleTagFilter(tag: string) {
     const nextTag = activeTag === tag ? "" : tag;
-    setError(null);
     setActiveTag(nextTag);
-    try {
-      await fetchNotes(activeQuery, nextTag);
-    } catch {
-      setError("Unable to reach server");
-    }
+    await runFilterFetch(activeQuery, nextTag);
   }
 
   async function handleClearFilters() {
-    setError(null);
     setSearchInput("");
     setActiveQuery("");
     setActiveTag("");
-    try {
-      await fetchNotes("", "");
-    } catch {
-      setError("Unable to reach server");
-    }
+    await runFilterFetch("", "");
   }
 
   if (loading) {
@@ -455,6 +461,30 @@ export function NotesView({ currentMemberId, currentMemberRole, onBack }: NotesV
         </aside>
 
         <div className="space-y-4 rounded-2xl border border-stone-200 bg-white p-5">
+          {!isCreating && !selectedId ? (
+            <div className="py-12 text-center">
+              <p className="text-sm text-stone-600">
+                No notes match your current search or tag filter.
+              </p>
+              <div className="mt-4 flex justify-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleClearFilters}
+                  className="rounded-lg border border-stone-300 bg-white px-3 py-1.5 text-sm font-medium text-stone-700 hover:bg-stone-100"
+                >
+                  Clear filters
+                </button>
+                <button
+                  type="button"
+                  onClick={startNewNote}
+                  className="rounded-lg bg-stone-900 px-3 py-1.5 text-sm font-medium text-white hover:bg-stone-800"
+                >
+                  New Note
+                </button>
+              </div>
+            </div>
+          ) : (
+            <>
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-1 items-center gap-2">
               <input
@@ -612,6 +642,8 @@ export function NotesView({ currentMemberId, currentMemberRole, onBack }: NotesV
               </div>
             )}
           </div>
+            </>
+          )}
         </div>
       </div>
     </section>
