@@ -1,0 +1,44 @@
+# Example host-level Caddy configuration behind Cloudflare Tunnel.
+# Point cloudflared ingress rules for each subdomain to http://127.0.0.1:8880.
+# Using http:// on a localhost port keeps TLS termination at Cloudflare's edge
+# while preserving Host and X-Forwarded-* headers.
+
+{
+	# Trust headers (such as X-Forwarded-Proto: https) from local cloudflared.
+	servers {
+		trusted_proxies static 127.0.0.1 ::1
+	}
+}
+
+# Reusable snippet for protecting modular or third-party subdomain apps with Ollin SSO.
+# Unauthenticated browser requests are redirected to ollin.<DOMAIN>/login?redirect=...;
+# unauthenticated API/XHR requests receive 401 Unauthorized.
+(ollin_forward_auth) {
+	forward_auth 127.0.0.1:8080 {
+		uri /api/auth/verify
+		copy_headers X-Ollin-Member-ID X-Ollin-Username X-Ollin-Role
+	}
+}
+
+# Ollin identity hub and Admin dashboard (direct proxy; no forward_auth).
+http://ollin.example.com:8880 {
+	reverse_proxy 127.0.0.1:8080
+}
+
+# Modular Notes app protected by Ollin forward_auth (bind downstream app to 127.0.0.1 only).
+http://notes.example.com:8880 {
+	import ollin_forward_auth
+	reverse_proxy 127.0.0.1:8081
+}
+
+# Modular Calendar app protected by Ollin forward_auth (bind downstream app to 127.0.0.1 only).
+http://calendar.example.com:8880 {
+	import ollin_forward_auth
+	reverse_proxy 127.0.0.1:8082
+}
+
+# Example third-party container app protected by Ollin forward_auth:
+# http://files.example.com:8880 {
+# 	import ollin_forward_auth
+# 	reverse_proxy 127.0.0.1:8083
+# }
