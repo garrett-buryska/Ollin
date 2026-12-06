@@ -1,4 +1,5 @@
 import { FormEvent, useEffect, useState } from "react";
+import "./launcher/index";
 import { validateRedirectUrl } from "./lib/redirect";
 import { loginWithPasskey } from "./lib/webauthn";
 import { HouseholdAdmin } from "./components/HouseholdAdmin";
@@ -371,6 +372,7 @@ export default function App() {
             >
               Sign out
             </button>
+            <ollin-app-launcher theme="light" />
           </div>
         </div>
       </header>

@@ -3,6 +3,7 @@ package server
 import (
 	"io/fs"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 
@@ -86,7 +87,15 @@ func NewWithDeps(pool *pgxpool.Pool, cfg config.Config, deps Deps) http.Handler 
 		}
 		return actor, true
 	}
-	mux.HandleFunc("GET /api/apps", appsMgr.LauncherListHandler(requireAuth))
+	mux.HandleFunc("GET /api/apps", withSubdomainCORS(cfg, appsMgr.LauncherListHandler(requireAuth)))
+	mux.HandleFunc("OPTIONS /api/apps", withSubdomainCORS(cfg, func(w http.ResponseWriter, r *http.Request) {
+		if w.Header().Get("Access-Control-Allow-Origin") != "" {
+			w.Header().Set("Access-Control-Allow-Methods", "GET, OPTIONS")
+			w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	mux.HandleFunc("GET /launcher.js", launcherScriptHandler())
 	mux.HandleFunc("GET /api/admin/catalog", appsMgr.AdminCatalogHandler(requireAdmin))
 	mux.HandleFunc("POST /api/admin/apps/manifest/preview", appsMgr.AdminManifestPreviewHandler(requireAdmin))
 	mux.HandleFunc("GET /api/admin/apps", appsMgr.AdminListHandler(requireAdmin))
@@ -108,6 +117,48 @@ func NewWithDeps(pool *pgxpool.Pool, cfg config.Config, deps Deps) http.Handler 
 	mux.Handle("/", spaHandler())
 
 	return requireSameOrigin(cfg.EffectiveOrigins(), mux)
+}
+
+func withSubdomainCORS(cfg config.Config, next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" && isAllowedCORSOrigin(cfg, origin) {
+			w.Header().Set("Access-Control-Allow-Origin", origin)
+			w.Header().Set("Access-Control-Allow-Credentials", "true")
+			w.Header().Add("Vary", "Origin")
+		}
+		next(w, r)
+	}
+}
+
+func isAllowedCORSOrigin(cfg config.Config, origin string) bool {
+	u, err := url.Parse(origin)
+	if err != nil {
+		return false
+	}
+	if (u.Scheme != "http" && u.Scheme != "https") || u.User != nil || u.Hostname() == "" {
+		return false
+	}
+	if u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
+		return false
+	}
+	return cfg.IsAllowedRedirectHost(u.Hostname())
+}
+
+func launcherScriptHandler() http.HandlerFunc {
+	distFS, err := fs.Sub(web.DistFS, "dist")
+	if err != nil {
+		panic(err)
+	}
+	return func(w http.ResponseWriter, r *http.Request) {
+		data, err := fs.ReadFile(distFS, "launcher.js")
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-cache")
+		_, _ = w.Write(data)
+	}
 }
 
 func requireSameOrigin(allowedOrigins []string, next http.Handler) http.Handler {

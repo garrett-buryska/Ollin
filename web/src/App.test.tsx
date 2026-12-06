@@ -699,4 +699,60 @@ describe("Ollin Auth & Home Shell", () => {
       expect(assignMock).toHaveBeenCalledWith("https://notes.example.com/inbox");
     });
   });
+
+  it("renders <ollin-app-launcher> in the top header across Home, Admin, Security, and Audit views", async () => {
+    const fetchMock = vi.fn((input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url === "/api/auth/me") {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              status: "authenticated",
+              member: { id: "m-1", username: "admin", role: "admin" },
+            }),
+            { status: 200 },
+          ),
+        );
+      }
+      if (url === "/api/apps") {
+        return Promise.resolve(new Response(JSON.stringify({ apps: [] }), { status: 200 }));
+      }
+      if (url === "/api/admin/apps") {
+        return Promise.resolve(new Response(JSON.stringify({ apps: [] }), { status: 200 }));
+      }
+      if (url === "/api/admin/catalog") {
+        return Promise.resolve(new Response(JSON.stringify({ catalog: [] }), { status: 200 }));
+      }
+      if (url === "/api/auth/passkeys") {
+        return Promise.resolve(new Response(JSON.stringify({ passkeys: [] }), { status: 200 }));
+      }
+      if (url.startsWith("/api/audit")) {
+        return Promise.resolve(new Response(JSON.stringify({ entries: [] }), { status: 200 }));
+      }
+      return Promise.resolve(new Response("{}", { status: 200 }));
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const user = userEvent.setup();
+    render(<App />);
+
+    // Home view
+    await screen.findByText(/welcome, admin/i);
+    expect(document.querySelector("header ollin-app-launcher")).not.toBeNull();
+
+    // Admin (Apps) view
+    await user.click(screen.getByRole("button", { name: /^apps$/i }));
+    await screen.findByRole("heading", { name: /^apps$/i });
+    expect(document.querySelector("header ollin-app-launcher")).not.toBeNull();
+
+    // Security view
+    await user.click(screen.getByRole("button", { name: /security settings/i }));
+    await screen.findByRole("heading", { name: /security settings/i });
+    expect(document.querySelector("header ollin-app-launcher")).not.toBeNull();
+
+    // Audit view
+    await user.click(screen.getByRole("button", { name: /audit log/i }));
+    await screen.findByRole("heading", { name: /audit log/i });
+    expect(document.querySelector("header ollin-app-launcher")).not.toBeNull();
+  });
 });
