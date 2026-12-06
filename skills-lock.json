@@ -161,6 +161,13 @@
       "source": "mattpocock/skills",
       "sourceType": "github"
     },
+    "security-audit": {
+      "commit": "c1c8a8c1471069fb0e188eeaff69b8e8db6564a8",
+      "computedHash": "8513eb3b2c39b8d05ef4f47b32ef4d18280b93a5efb91d8df6272f7435034af5",
+      "skillPath": "skills/security-audit/SKILL.md",
+      "source": "cloudflare/security-audit-skill",
+      "sourceType": "github"
+    },
     "setup-matt-pocock-skills": {
       "commit": "f72828b1963140a33111a18bb3c4c64ebac305bc",
       "computedHash": "0d2b7c2a7568994b4243ed68a3c00e21997fe961907830a8a3a22e6dfa7b1a23",

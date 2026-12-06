@@ -20,6 +20,10 @@ _Avoid_: Plugin config, spec file
 A curated index of official **Apps** that an **Admin** can browse and attach to **Ollin Core** from the dashboard.
 _Avoid_: App store, marketplace, registry
 
+**App Launcher**:
+The navigation grid shared across **Ollin Core** and **Apps** that lets a **Member** switch between **Ollin Core** and any running attached **App**.
+_Avoid_: App switcher, suite grid, app drawer
+
 **Household**:
 The single home or family group served by one Ollin server instance.
 _Avoid_: Tenant, organization, workspace
