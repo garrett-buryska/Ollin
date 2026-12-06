@@ -73,6 +73,39 @@ func Load() (Config, error) {
 	return cfg, nil
 }
 
+// OllinOrigin returns the primary Ollin app origin ("https://ollin.<domain>" or
+// "http://ollin.localhost:<port>" when Domain is set, otherwise Origin).
+func (c Config) OllinOrigin() string {
+	if d := normalizeDomain(c.Domain); d != "" {
+		return deriveSuiteOrigins(d, c.Addr)[0]
+	}
+	return strings.TrimRight(c.Origin, "/")
+}
+
+// IsAllowedRedirectHost reports whether host is permitted as a forward-auth
+// post-login redirect target (matching *.<Domain> or *.<localhost> in local dev).
+func (c Config) IsAllowedRedirectHost(host string) bool {
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	h := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
+	if h == "" {
+		return false
+	}
+
+	if d := normalizeDomain(c.Domain); d != "" {
+		return h == d || strings.HasSuffix(h, "."+d)
+	}
+
+	if h == "localhost" || strings.HasSuffix(h, ".localhost") {
+		return true
+	}
+	if c.Origin != "" && strings.EqualFold(h, DefaultRPID(c.Origin)) {
+		return true
+	}
+	return false
+}
+
 // CookieDomain returns the parent-domain cookie attribute (".<domain>") when Domain
 // is configured and is not a bare IP address, or "" for host-only cookies.
 func (c Config) CookieDomain() string {
