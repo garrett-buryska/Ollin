@@ -1,4 +1,5 @@
 import { FormEvent, useEffect, useState } from "react";
+import { validateRedirectUrl } from "./lib/redirect";
 import { loginWithPasskey } from "./lib/webauthn";
 import { NotesView } from "./components/NotesView";
 import { CalendarView } from "./components/CalendarView";
@@ -21,6 +22,10 @@ export default function App() {
     const match = window.location.pathname.match(/^\/invite\/([^/]+)$/);
     return match ? decodeURIComponent(match[1]) : null;
   });
+  const [redirectTarget] = useState<string | null>(() => {
+    const raw = new URLSearchParams(window.location.search).get("redirect");
+    return validateRedirectUrl(raw, window.location.origin);
+  });
   const [checkingSession, setCheckingSession] = useState(true);
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
@@ -30,6 +35,16 @@ export default function App() {
   const [showInviteCodeForm, setShowInviteCodeForm] = useState(false);
   const [inviteCodeInput, setInviteCodeInput] = useState("");
 
+  function completeAuth(nextMember: Member, status: AuthStatus = "authenticated"): boolean {
+    if (status === "authenticated" && redirectTarget) {
+      window.location.assign(redirectTarget);
+      return true;
+    }
+    setMember(nextMember);
+    setAuthStatus(status);
+    return false;
+  }
+
   useEffect(() => {
     let active = true;
     fetch("/api/auth/me", { credentials: "same-origin" })
@@ -37,8 +52,7 @@ export default function App() {
         if (!active) return;
         if (res.ok) {
           const data = (await res.json()) as { member: Member; status?: AuthStatus };
-          setMember(data.member);
-          setAuthStatus(data.status ?? "authenticated");
+          completeAuth(data.member, data.status ?? "authenticated");
         }
       })
       .catch(() => {
@@ -69,8 +83,9 @@ export default function App() {
         return;
       }
       const data = (await res.json()) as { member: Member; status?: AuthStatus };
-      setMember(data.member);
-      setAuthStatus(data.status ?? "authenticated");
+      if (completeAuth(data.member, data.status ?? "authenticated")) {
+        return;
+      }
       setView("home");
       setPassword("");
     } catch {
@@ -85,8 +100,9 @@ export default function App() {
     setPasskeySubmitting(true);
     try {
       const data = await loginWithPasskey();
-      setMember(data.member);
-      setAuthStatus(data.status ?? "authenticated");
+      if (completeAuth(data.member, data.status ?? "authenticated")) {
+        return;
+      }
       setView("home");
       setPassword("");
     } catch (err) {
@@ -262,8 +278,7 @@ export default function App() {
       <TotpEnrollmentScreen
         member={member}
         onComplete={(enrolled) => {
-          setMember(enrolled);
-          setAuthStatus("authenticated");
+          completeAuth(enrolled, "authenticated");
         }}
         onLogout={handleLogout}
       />
@@ -275,8 +290,7 @@ export default function App() {
       <TotpVerifyScreen
         member={member}
         onVerified={(verified) => {
-          setMember(verified);
-          setAuthStatus("authenticated");
+          completeAuth(verified, "authenticated");
         }}
         onLogout={handleLogout}
       />
