@@ -114,6 +114,22 @@ func (m *Manager) AdminUpdateHandler(requireAdmin AuthFunc) http.HandlerFunc {
 	return m.appActionHandler(requireAdmin, "failed to update app", m.Update)
 }
 
+// AdminUpdateAllHandler handles POST /api/admin/apps/update-all.
+func (m *Manager) AdminUpdateAllHandler(requireAdmin AuthFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		actor, ok := requireAdmin(w, r)
+		if !ok {
+			return
+		}
+		summary, err := m.UpdateAll(r.Context(), actor, "")
+		if err != nil {
+			writeAppError(w, err, "failed to update apps")
+			return
+		}
+		writeJSON(w, http.StatusOK, summary)
+	}
+}
+
 // AdminRollbackHandler handles POST /api/admin/apps/{id}/rollback.
 func (m *Manager) AdminRollbackHandler(requireAdmin AuthFunc) http.HandlerFunc {
 	return m.appActionHandler(requireAdmin, "failed to rollback app", m.Rollback)

@@ -17,6 +17,7 @@ import (
 	"github.com/garrett-buryska/ollin/internal/config"
 	"github.com/garrett-buryska/ollin/internal/db"
 	"github.com/garrett-buryska/ollin/internal/server"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 func main() {
@@ -28,7 +29,13 @@ func main() {
 	}
 }
 
+type appsManagerFactory func(pool *pgxpool.Pool, cfg config.Config) *apps.Manager
+
 func run(ctx context.Context, args []string, stdout io.Writer) error {
+	return runWithDeps(ctx, args, stdout, apps.NewDefaultManager)
+}
+
+func runWithDeps(ctx context.Context, args []string, stdout io.Writer, newAppsMgr appsManagerFactory) error {
 	cfg, err := config.Load()
 	if err != nil {
 		return fmt.Errorf("load config: %w", err)
@@ -58,6 +65,36 @@ func run(ctx context.Context, args []string, stdout io.Writer) error {
 				TargetLabel:   cfg.AdminUsername,
 			})
 			_, _ = fmt.Fprintln(stdout, "Admin credentials, 2FA, passkeys, and active sessions reset.")
+			return nil
+		case "update-apps":
+			if len(args) > 2 {
+				return fmt.Errorf("usage: ollin update-apps [slug]")
+			}
+			slug := ""
+			if len(args) == 2 {
+				slug = args[1]
+			}
+			if newAppsMgr == nil {
+				newAppsMgr = apps.NewDefaultManager
+			}
+			appsMgr := newAppsMgr(pool, cfg)
+			actor := apps.Actor{Username: cfg.AdminUsername, IsAdmin: true}
+			summary, err := appsMgr.UpdateAll(ctx, actor, slug)
+			if err != nil {
+				return fmt.Errorf("update-apps: %w", err)
+			}
+			for _, item := range summary.Succeeded {
+				_, _ = fmt.Fprintf(stdout, "succeeded: %s (%s)\n", item.Slug, item.Image)
+			}
+			for _, item := range summary.Failed {
+				_, _ = fmt.Fprintf(stdout, "failed: %s (%s): %s\n", item.Slug, item.Image, item.Error)
+			}
+			if len(summary.Succeeded) == 0 && len(summary.Failed) == 0 {
+				_, _ = fmt.Fprintln(stdout, "No attached apps to update.")
+			}
+			if len(summary.Failed) > 0 {
+				return fmt.Errorf("update-apps: %d app(s) failed to update", len(summary.Failed))
+			}
 			return nil
 		default:
 			return fmt.Errorf("unknown subcommand %q", args[0])

@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/garrett-buryska/ollin/internal/apps"
+	"github.com/garrett-buryska/ollin/internal/config"
 	"github.com/garrett-buryska/ollin/internal/db"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/crypto/bcrypt"
@@ -98,5 +100,134 @@ func TestCLIResetAdmin(t *testing.T) {
 
 	if err := run(ctx, []string{"unknown-cmd"}, &stdout); err == nil {
 		t.Fatal("expected error for unknown subcommand")
+	}
+}
+
+type cliFakeDocker struct {
+	pulledImages   []string
+	pullErrByImage map[string]error
+	nextN          int
+}
+
+func (f *cliFakeDocker) PullImage(_ context.Context, image string) error {
+	f.pulledImages = append(f.pulledImages, image)
+	if err, ok := f.pullErrByImage[image]; ok {
+		return err
+	}
+	return nil
+}
+
+func (f *cliFakeDocker) CreateContainer(_ context.Context, spec apps.ContainerSpec) (string, error) {
+	f.nextN++
+	return "ctr-" + spec.Name + "-" + string(rune('0'+f.nextN)), nil
+}
+
+func (f *cliFakeDocker) StartContainer(_ context.Context, _ string) error   { return nil }
+func (f *cliFakeDocker) StopContainer(_ context.Context, _ string) error    { return nil }
+func (f *cliFakeDocker) RestartContainer(_ context.Context, _ string) error { return nil }
+func (f *cliFakeDocker) InspectContainer(_ context.Context, _ string) (apps.ContainerStatus, error) {
+	return apps.ContainerStatus{State: "running", Running: true, Image: "sha256:pre"}, nil
+}
+func (f *cliFakeDocker) InspectImage(_ context.Context, imageRef string) (apps.ImageInfo, error) {
+	return apps.ImageInfo{ID: "sha256:pre", RepoDigests: []string{imageRef + "@sha256:pre"}}, nil
+}
+func (f *cliFakeDocker) ContainerLogs(_ context.Context, _ string, _ int) (string, error) {
+	return "", nil
+}
+func (f *cliFakeDocker) RemoveContainer(_ context.Context, _ string) error { return nil }
+func (f *cliFakeDocker) RemoveVolume(_ context.Context, _ string) error    { return nil }
+
+type cliFakeCaddy struct{}
+
+func (f *cliFakeCaddy) UpsertAppRoute(_ context.Context, _ apps.CaddyRoute) error { return nil }
+func (f *cliFakeCaddy) RemoveAppRoute(_ context.Context, _ string) error          { return nil }
+
+func TestCLIUpdateApps(t *testing.T) {
+	dbURL := os.Getenv("TEST_DATABASE_URL")
+	if dbURL == "" {
+		dbURL = "postgres://localhost:5432/ollin_test?sslmode=disable"
+	}
+
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx, dbURL)
+	if err != nil {
+		t.Fatalf("connect test db: %v", err)
+	}
+	defer pool.Close()
+
+	if err := db.Migrate(ctx, pool); err != nil {
+		t.Fatalf("migrate test db: %v", err)
+	}
+	if _, err := pool.Exec(ctx, "TRUNCATE TABLE audit_entries, installed_apps, invites, webauthn_challenges, passkeys, recovery_codes, sessions, members RESTART IDENTITY CASCADE"); err != nil {
+		t.Fatalf("truncate tables: %v", err)
+	}
+	if err := db.SeedAdmin(ctx, pool, "admin", "admin-password-123"); err != nil {
+		t.Fatalf("seed admin: %v", err)
+	}
+
+	t.Setenv("DATABASE_URL", dbURL)
+	t.Setenv("ADMIN_USERNAME", "admin")
+	t.Setenv("ADMIN_PASSWORD", "admin-password-123")
+
+	docker := &cliFakeDocker{}
+	caddy := &cliFakeCaddy{}
+	factory := func(p *pgxpool.Pool, c config.Config) *apps.Manager {
+		return apps.NewManager(p, c, docker, caddy)
+	}
+
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatalf("load config: %v", err)
+	}
+	mgr := factory(pool, cfg)
+	actor := apps.Actor{Username: "admin", IsAdmin: true}
+	if _, err := mgr.AttachRawOCI(ctx, actor, apps.AttachRawOCIInput{
+		Name:          "Notes",
+		Subdomain:     "notes",
+		Image:         "ollin/notes:latest",
+		ContainerPort: 3000,
+	}); err != nil {
+		t.Fatalf("attach notes: %v", err)
+	}
+	if _, err := mgr.AttachRawOCI(ctx, actor, apps.AttachRawOCIInput{
+		Name:          "Broken",
+		Subdomain:     "broken",
+		Image:         "ollin/broken:latest",
+		ContainerPort: 4000,
+	}); err != nil {
+		t.Fatalf("attach broken: %v", err)
+	}
+
+	// 1. Target single slug that succeeds while broken would fail.
+	docker.pulledImages = nil
+	docker.pullErrByImage = map[string]error{
+		"ollin/broken:latest": os.ErrNotExist,
+	}
+	var stdout bytes.Buffer
+	if err := runWithDeps(ctx, []string{"update-apps", "notes"}, &stdout, factory); err != nil {
+		t.Fatalf("update-apps notes failed: %v", err)
+	}
+	if len(docker.pulledImages) != 1 || docker.pulledImages[0] != "ollin/notes:latest" {
+		t.Fatalf("expected only notes image pulled, got %v", docker.pulledImages)
+	}
+	if !strings.Contains(stdout.String(), "notes") || !strings.Contains(stdout.String(), "succeeded") {
+		t.Fatalf("expected notes succeeded in stdout, got %q", stdout.String())
+	}
+
+	// 2. Update all: partial failure must return an error (non-zero exit) and print summary.
+	stdout.Reset()
+	docker.pulledImages = nil
+	err = runWithDeps(ctx, []string{"update-apps"}, &stdout, factory)
+	if err == nil {
+		t.Fatal("expected error from update-apps when an app fails")
+	}
+	if !strings.Contains(stdout.String(), "notes") || !strings.Contains(stdout.String(), "broken") {
+		t.Fatalf("expected both apps in summary stdout, got %q", stdout.String())
+	}
+
+	// 3. Unknown slug must return an error.
+	stdout.Reset()
+	if err := runWithDeps(ctx, []string{"update-apps", "missing-app"}, &stdout, factory); err == nil {
+		t.Fatal("expected error for unknown slug")
 	}
 }

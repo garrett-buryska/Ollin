@@ -32,6 +32,7 @@ type fakeDockerClient struct {
 	ops            []string
 	logsOutput     string
 	pullErr        error
+	pullErrByImage map[string]error
 	createErr      error
 	startErr       error
 	startErrs      []error
@@ -41,6 +42,9 @@ type fakeDockerClient struct {
 func (f *fakeDockerClient) PullImage(_ context.Context, image string) error {
 	f.ops = append(f.ops, "pull:"+image)
 	f.pulledImages = append(f.pulledImages, image)
+	if err, ok := f.pullErrByImage[image]; ok {
+		return err
+	}
 	return f.pullErr
 }
 
@@ -1304,5 +1308,75 @@ func TestAppRollbackRevertsContainerReconcilesAndAudits(t *testing.T) {
 	handler.ServeHTTP(auditRec, auditReq)
 	if auditRec.Code != http.StatusOK || !strings.Contains(auditRec.Body.String(), "admin.app.rollback") {
 		t.Fatalf("expected admin.app.rollback audit entry, got status=%d body=%s", auditRec.Code, auditRec.Body.String())
+	}
+}
+
+func TestAdminUpdateAllPartialFailureSummary(t *testing.T) {
+	docker := newPreUpdateNotesDocker()
+	caddy := &fakeCaddyClient{}
+	handler, pool, _ := setupTestAppsServer(t, docker, caddy)
+	_, _, adminCookie := enrollAdminTOTP(t, handler)
+
+	notesApp := attachTestNotesApp(t, handler, adminCookie, map[string]any{
+		"name":           "Notes",
+		"subdomain":      "notes",
+		"image":          "ollin/notes:latest",
+		"container_port": 3000,
+	})
+	brokenApp := attachTestNotesApp(t, handler, adminCookie, map[string]any{
+		"name":           "Broken",
+		"subdomain":      "broken",
+		"image":          "ollin/broken:latest",
+		"container_port": 4000,
+	})
+
+	// Fail the second app's image pull while allowing the first app's update to succeed.
+	docker.pullErrByImage = map[string]error{
+		"ollin/broken:latest": errors.New("registry unavailable"),
+	}
+	docker.removedIDs = nil
+
+	rec := postJSONWithCookie(t, handler, "/api/admin/apps/update-all", nil, adminCookie)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("update-all status = %d, want 200; body = %s", rec.Code, rec.Body.String())
+	}
+
+	var summary struct {
+		Succeeded []struct {
+			AppID     string `json:"app_id"`
+			Slug      string `json:"slug"`
+			Subdomain string `json:"subdomain"`
+			Status    string `json:"status"`
+		} `json:"succeeded"`
+		Failed []struct {
+			AppID     string `json:"app_id"`
+			Slug      string `json:"slug"`
+			Subdomain string `json:"subdomain"`
+			Status    string `json:"status"`
+			Error     string `json:"error"`
+		} `json:"failed"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &summary); err != nil {
+		t.Fatalf("unmarshal update-all summary: %v", err)
+	}
+	if len(summary.Succeeded) != 1 || summary.Succeeded[0].AppID != notesApp.ID || summary.Succeeded[0].Status != "succeeded" {
+		t.Fatalf("unexpected succeeded summary: %+v", summary.Succeeded)
+	}
+	if len(summary.Failed) != 1 || summary.Failed[0].AppID != brokenApp.ID || summary.Failed[0].Status != "failed" || !strings.Contains(summary.Failed[0].Error, "registry unavailable") {
+		t.Fatalf("unexpected failed summary: %+v", summary.Failed)
+	}
+
+	// Verify the failing app's previous container was preserved (not removed).
+	for _, removed := range docker.removedIDs {
+		if removed == brokenApp.ContainerID {
+			t.Fatalf("expected failing app container %q to be preserved, but it was removed", brokenApp.ContainerID)
+		}
+	}
+	var brokenContainerID string
+	if err := pool.QueryRow(context.Background(), `SELECT container_id FROM installed_apps WHERE id = $1`, brokenApp.ID).Scan(&brokenContainerID); err != nil {
+		t.Fatalf("query broken app container_id: %v", err)
+	}
+	if brokenContainerID != brokenApp.ContainerID {
+		t.Fatalf("broken app container_id = %q, want preserved %q", brokenContainerID, brokenApp.ContainerID)
 	}
 }

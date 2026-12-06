@@ -27,6 +27,21 @@ type LiveStatus = {
   started_at?: string;
 };
 
+type UpdateAppResult = {
+  app_id: string;
+  slug: string;
+  name: string;
+  subdomain: string;
+  image: string;
+  status: string;
+  error?: string;
+};
+
+type UpdateAllSummary = {
+  succeeded: UpdateAppResult[];
+  failed: UpdateAppResult[];
+};
+
 type CatalogEntry = {
   slug: string;
   name: string;
@@ -96,6 +111,8 @@ export function AppsAdmin({ onBack }: AppsAdminProps) {
   const [provisionPostgres, setProvisionPostgres] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [updatingAll, setUpdatingAll] = useState(false);
+  const [updateSummary, setUpdateSummary] = useState<UpdateAllSummary | null>(null);
   const [detachingAppId, setDetachingAppId] = useState<string | null>(null);
   const [deleteDataOnDetach, setDeleteDataOnDetach] = useState(false);
   const [detaching, setDetaching] = useState(false);
@@ -414,6 +431,37 @@ export function AppsAdmin({ onBack }: AppsAdminProps) {
     }
   }
 
+  async function handleUpdateAll() {
+    setError(null);
+    setNotice(null);
+    setUpdateSummary(null);
+    setUpdatingAll(true);
+    try {
+      const res = await fetch("/api/admin/apps/update-all", {
+        method: "POST",
+        credentials: "same-origin",
+      });
+      const body = (await res.json().catch(() => ({}))) as Partial<UpdateAllSummary> & { error?: string };
+      if (!res.ok) {
+        setError(body.error ?? "Failed to update Apps");
+        return;
+      }
+      setUpdateSummary({
+        succeeded: body.succeeded ?? [],
+        failed: body.failed ?? [],
+      });
+      const appsRes = await fetch("/api/admin/apps", { credentials: "same-origin" });
+      if (appsRes.ok) {
+        const data = (await appsRes.json().catch(() => ({}))) as { apps?: AttachedApp[] };
+        setApps(data.apps ?? []);
+      }
+    } catch {
+      setError("Unable to reach server");
+    } finally {
+      setUpdatingAll(false);
+    }
+  }
+
   return (
     <div className="space-y-8">
       <div className="flex items-center justify-between">
@@ -717,17 +765,48 @@ export function AppsAdmin({ onBack }: AppsAdminProps) {
       <section className="rounded-2xl border border-stone-200 bg-white p-6 shadow-sm">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <h2 className="text-lg font-medium text-stone-900">Installed Apps</h2>
-          <button
-            type="button"
-            disabled={reconciling}
-            onClick={handleReconcileRoutes}
-            className="rounded-lg border border-stone-300 px-3 py-1.5 text-xs font-medium text-stone-700 hover:bg-stone-100 disabled:opacity-50"
-          >
-            {reconciling ? "Reconciling…" : "Reconcile Routes"}
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={updatingAll || apps.length === 0}
+              onClick={handleUpdateAll}
+              className="rounded-lg border border-stone-300 px-3 py-1.5 text-xs font-medium text-stone-700 hover:bg-stone-100 disabled:opacity-50"
+            >
+              {updatingAll ? "Updating All…" : "Update All"}
+            </button>
+            <button
+              type="button"
+              disabled={reconciling}
+              onClick={handleReconcileRoutes}
+              className="rounded-lg border border-stone-300 px-3 py-1.5 text-xs font-medium text-stone-700 hover:bg-stone-100 disabled:opacity-50"
+            >
+              {reconciling ? "Reconciling…" : "Reconcile Routes"}
+            </button>
+          </div>
         </div>
         {notice && (
           <p className="mt-3 rounded-lg bg-emerald-50 px-3 py-2 text-sm text-emerald-800">{notice}</p>
+        )}
+        {updateSummary && (
+          <div className="mt-3 rounded-lg border border-stone-200 bg-stone-50 p-3 text-sm">
+            <p className="font-medium text-stone-900">
+              Update All summary: {updateSummary.succeeded.length} succeeded, {updateSummary.failed.length} failed
+            </p>
+            {(updateSummary.succeeded.length > 0 || updateSummary.failed.length > 0) && (
+              <ul className="mt-2 space-y-1 text-xs">
+                {updateSummary.succeeded.map((item) => (
+                  <li key={item.app_id} className="text-emerald-800">
+                    ✓ {item.name} ({item.slug}): updated
+                  </li>
+                ))}
+                {updateSummary.failed.map((item) => (
+                  <li key={item.app_id} className="text-red-700">
+                    ✗ {item.name} ({item.slug}): {item.error ?? "update failed"}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
         )}
         {loading ? (
           <p className="mt-3 text-sm text-stone-500">Loading installed Apps…</p>

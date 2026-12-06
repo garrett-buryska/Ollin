@@ -485,4 +485,100 @@ describe("Apps Admin & Member Launcher", () => {
       },
     });
   });
+
+  it("allows an Admin to trigger Update All and displays the per-App partial-failure summary", async () => {
+    const appNotes = {
+      id: "app-notes",
+      slug: "notes",
+      subdomain: "notes",
+      name: "Notes",
+      image: "ollin/notes:latest",
+      source_type: "oci",
+      host_port: 8081,
+      container_port: 3000,
+      auth_mode: "proxy_only",
+      status: "running",
+      url: "https://notes.example.com",
+    };
+    const appBroken = {
+      id: "app-broken",
+      slug: "broken",
+      subdomain: "broken",
+      name: "Broken",
+      image: "ollin/broken:latest",
+      source_type: "oci",
+      host_port: 8082,
+      container_port: 4000,
+      auth_mode: "proxy_only",
+      status: "running",
+      url: "https://broken.example.com",
+    };
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url === "/api/auth/me") {
+        return new Response(
+          JSON.stringify({ member: { id: "m-1", username: "admin", role: "admin" }, status: "authenticated" }),
+          { status: 200 },
+        );
+      }
+      if (url === "/api/apps") {
+        return new Response(JSON.stringify({ apps: [] }), { status: 200 });
+      }
+      if (url === "/api/admin/catalog") {
+        return new Response(JSON.stringify({ catalog: [] }), { status: 200 });
+      }
+      if (url === "/api/admin/apps" && (!init?.method || init.method === "GET")) {
+        return new Response(JSON.stringify({ apps: [appNotes, appBroken] }), { status: 200 });
+      }
+      if (url === "/api/admin/apps/update-all" && init?.method === "POST") {
+        return new Response(
+          JSON.stringify({
+            succeeded: [
+              {
+                app_id: "app-notes",
+                slug: "notes",
+                name: "Notes",
+                subdomain: "notes",
+                image: "ollin/notes:latest",
+                status: "succeeded",
+              },
+            ],
+            failed: [
+              {
+                app_id: "app-broken",
+                slug: "broken",
+                name: "Broken",
+                subdomain: "broken",
+                image: "ollin/broken:latest",
+                status: "failed",
+                error: "registry unavailable",
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify({ error: "not found" }), { status: 404 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.click(await screen.findByRole("button", { name: /^apps$/i }));
+    await screen.findByText("Notes");
+
+    await user.click(screen.getByRole("button", { name: /update all/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText(/registry unavailable/i)).toBeInTheDocument();
+    });
+    expect(screen.getByText(/1 succeeded, 1 failed/i)).toBeInTheDocument();
+
+    const updateAllCall = fetchMock.mock.calls.find(
+      ([url, init]) => url === "/api/admin/apps/update-all" && init?.method === "POST",
+    );
+    expect(updateAllCall).toBeDefined();
+  });
 });

@@ -339,7 +339,7 @@ func (m *Manager) attachNormalized(ctx context.Context, actor Actor, in attachSp
 	}
 
 	_ = m.audit.Record(ctx, audit.Input{
-		ActorID:       &actor.ID,
+		ActorID:       actorIDPtr(actor),
 		ActorUsername: actor.Username,
 		Category:      audit.CategorySecurity,
 		Action:        "admin.app.attach",
@@ -416,7 +416,7 @@ func (m *Manager) Detach(ctx context.Context, actor Actor, appID string, deleteD
 	}
 
 	_ = m.audit.Record(ctx, audit.Input{
-		ActorID:       &actor.ID,
+		ActorID:       actorIDPtr(actor),
 		ActorUsername: actor.Username,
 		Category:      audit.CategorySecurity,
 		Action:        "admin.app.detach",
@@ -479,7 +479,7 @@ func (m *Manager) ReconcileRoutesAdmin(ctx context.Context, actor Actor) error {
 	}
 
 	_ = m.audit.Record(ctx, audit.Input{
-		ActorID:       &actor.ID,
+		ActorID:       actorIDPtr(actor),
 		ActorUsername: actor.Username,
 		Category:      audit.CategorySecurity,
 		Action:        "admin.app.reconcile",
@@ -563,7 +563,7 @@ func (m *Manager) UpdateEnv(ctx context.Context, actor Actor, appID string, env 
 	sort.Strings(keys)
 
 	_ = m.audit.Record(ctx, audit.Input{
-		ActorID:       &actor.ID,
+		ActorID:       actorIDPtr(actor),
 		ActorUsername: actor.Username,
 		Category:      audit.CategorySecurity,
 		Action:        "admin.app.env_update",
@@ -624,7 +624,7 @@ func (m *Manager) Update(ctx context.Context, actor Actor, appID string) (App, e
 	}
 
 	_ = m.audit.Record(ctx, audit.Input{
-		ActorID:       &actor.ID,
+		ActorID:       actorIDPtr(actor),
 		ActorUsername: actor.Username,
 		Category:      audit.CategorySecurity,
 		Action:        "admin.app.update",
@@ -638,6 +638,70 @@ func (m *Manager) Update(ctx context.Context, actor Actor, appID string) (App, e
 	})
 
 	return updated, nil
+}
+
+// UpdateAppResult captures the outcome of updating a single App during UpdateAll.
+type UpdateAppResult struct {
+	AppID     string `json:"app_id"`
+	Slug      string `json:"slug"`
+	Name      string `json:"name"`
+	Subdomain string `json:"subdomain"`
+	Image     string `json:"image"`
+	Status    string `json:"status"`
+	Error     string `json:"error,omitempty"`
+}
+
+// UpdateAllSummary summarizes per-App outcomes for UpdateAll.
+type UpdateAllSummary struct {
+	Succeeded []UpdateAppResult `json:"succeeded"`
+	Failed    []UpdateAppResult `json:"failed"`
+}
+
+// UpdateAll updates all attached Apps, or only the App matching slug when non-empty.
+// Any failing App's previous container is preserved by Update and recorded in Failed.
+func (m *Manager) UpdateAll(ctx context.Context, actor Actor, slug string) (UpdateAllSummary, error) {
+	allApps, err := m.ListAdmin(ctx)
+	if err != nil {
+		return UpdateAllSummary{}, err
+	}
+
+	targetSlug := strings.TrimSpace(slug)
+	targets := allApps
+	if targetSlug != "" {
+		targets = nil
+		for _, app := range allApps {
+			if app.Slug == targetSlug {
+				targets = append(targets, app)
+				break
+			}
+		}
+		if len(targets) == 0 {
+			return UpdateAllSummary{}, fmt.Errorf("%w: app %q", errNotFound, targetSlug)
+		}
+	}
+
+	summary := UpdateAllSummary{
+		Succeeded: []UpdateAppResult{},
+		Failed:    []UpdateAppResult{},
+	}
+	for _, app := range targets {
+		res := UpdateAppResult{
+			AppID:     app.ID,
+			Slug:      app.Slug,
+			Name:      app.Name,
+			Subdomain: app.Subdomain,
+			Image:     app.Image,
+		}
+		if _, err := m.Update(ctx, actor, app.ID); err != nil {
+			res.Status = "failed"
+			res.Error = err.Error()
+			summary.Failed = append(summary.Failed, res)
+			continue
+		}
+		res.Status = "succeeded"
+		summary.Succeeded = append(summary.Succeeded, res)
+	}
+	return summary, nil
 }
 
 // Rollback reverts an App's container to its captured previous_image, reconciles its Caddy route, and records an Audit Entry.
@@ -667,7 +731,7 @@ func (m *Manager) Rollback(ctx context.Context, actor Actor, appID string) (App,
 	}
 
 	_ = m.audit.Record(ctx, audit.Input{
-		ActorID:       &actor.ID,
+		ActorID:       actorIDPtr(actor),
 		ActorUsername: actor.Username,
 		Category:      audit.CategorySecurity,
 		Action:        "admin.app.rollback",
@@ -917,7 +981,7 @@ func (m *Manager) transitionLifecycle(
 	}
 
 	_ = m.audit.Record(ctx, audit.Input{
-		ActorID:       &actor.ID,
+		ActorID:       actorIDPtr(actor),
 		ActorUsername: actor.Username,
 		Category:      audit.CategorySecurity,
 		Action:        auditAction,
@@ -1034,6 +1098,14 @@ func (m *Manager) listApps(ctx context.Context, runningOnly bool) ([]App, error)
 		appsList = append(appsList, app)
 	}
 	return appsList, rows.Err()
+}
+
+func actorIDPtr(actor Actor) *string {
+	if strings.TrimSpace(actor.ID) == "" {
+		return nil
+	}
+	id := actor.ID
+	return &id
 }
 
 func (m *Manager) scanApp(row pgx.Row) (App, error) {
