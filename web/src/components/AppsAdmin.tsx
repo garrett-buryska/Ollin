@@ -178,26 +178,39 @@ export function AppsAdmin({ onBack }: AppsAdminProps) {
     }
   }
 
-  async function handleLifecycleAction(appId: string, action: "start" | "stop" | "restart" | "update") {
+  async function runAppMutation(
+    appId: string,
+    url: string,
+    init: RequestInit,
+    fallbackError: string,
+    onSuccess?: () => void,
+  ) {
     setError(null);
     setNotice(null);
     setBusyAppId(appId);
     try {
-      const res = await fetch(`/api/admin/apps/${encodeURIComponent(appId)}/${action}`, {
-        method: "POST",
-        credentials: "same-origin",
-      });
+      const res = await fetch(url, { credentials: "same-origin", ...init });
       const body = (await res.json().catch(() => ({}))) as { app?: AttachedApp; error?: string };
       if (!res.ok || !body.app) {
-        setError(body.error ?? `Failed to ${action} App`);
+        setError(body.error ?? fallbackError);
         return;
       }
       setApps((prev) => prev.map((item) => (item.id === appId ? body.app! : item)));
+      onSuccess?.();
     } catch {
       setError("Unable to reach server");
     } finally {
       setBusyAppId(null);
     }
+  }
+
+  function handleLifecycleAction(appId: string, action: "start" | "stop" | "restart" | "update") {
+    return runAppMutation(
+      appId,
+      `/api/admin/apps/${encodeURIComponent(appId)}/${action}`,
+      { method: "POST" },
+      `Failed to ${action} App`,
+    );
   }
 
   function openEnvEditor(app: AttachedApp) {
@@ -206,29 +219,18 @@ export function AppsAdmin({ onBack }: AppsAdminProps) {
     setLogsAppId(null);
   }
 
-  async function handleSaveEnv(appId: string) {
-    setError(null);
-    setNotice(null);
-    setBusyAppId(appId);
-    try {
-      const res = await fetch(`/api/admin/apps/${encodeURIComponent(appId)}/env`, {
+  function handleSaveEnv(appId: string) {
+    return runAppMutation(
+      appId,
+      `/api/admin/apps/${encodeURIComponent(appId)}/env`,
+      {
         method: "PUT",
-        credentials: "same-origin",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ env: parseEnvText(editingEnvText) }),
-      });
-      const body = (await res.json().catch(() => ({}))) as { app?: AttachedApp; error?: string };
-      if (!res.ok || !body.app) {
-        setError(body.error ?? "Failed to update environment variables");
-        return;
-      }
-      setApps((prev) => prev.map((item) => (item.id === appId ? body.app! : item)));
-      setEditingEnvAppId(null);
-    } catch {
-      setError("Unable to reach server");
-    } finally {
-      setBusyAppId(null);
-    }
+      },
+      "Failed to update environment variables",
+      () => setEditingEnvAppId(null),
+    );
   }
 
   async function fetchLogsAndStatus(appId: string) {

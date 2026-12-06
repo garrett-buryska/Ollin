@@ -58,13 +58,8 @@ func (m *Manager) AdminListHandler(requireAdmin AuthFunc) http.HandlerFunc {
 // AdminDetachHandler handles DELETE /api/admin/apps/{id}.
 func (m *Manager) AdminDetachHandler(requireAdmin AuthFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		actor, ok := requireAdmin(w, r)
+		actor, appID, ok := requireAdminWithAppID(w, r, requireAdmin)
 		if !ok {
-			return
-		}
-		appID := r.PathValue("id")
-		if appID == "" {
-			writeJSONError(w, http.StatusBadRequest, "app id is required")
 			return
 		}
 
@@ -113,13 +108,8 @@ func (m *Manager) AdminUpdateHandler(requireAdmin AuthFunc) http.HandlerFunc {
 // AdminUpdateEnvHandler handles PUT /api/admin/apps/{id}/env.
 func (m *Manager) AdminUpdateEnvHandler(requireAdmin AuthFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		actor, ok := requireAdmin(w, r)
+		actor, appID, ok := requireAdminWithAppID(w, r, requireAdmin)
 		if !ok {
-			return
-		}
-		appID := r.PathValue("id")
-		if appID == "" {
-			writeJSONError(w, http.StatusBadRequest, "app id is required")
 			return
 		}
 		var body struct {
@@ -141,12 +131,8 @@ func (m *Manager) AdminUpdateEnvHandler(requireAdmin AuthFunc) http.HandlerFunc 
 // AdminStatusHandler handles GET /api/admin/apps/{id}/status.
 func (m *Manager) AdminStatusHandler(requireAdmin AuthFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if _, ok := requireAdmin(w, r); !ok {
-			return
-		}
-		appID := r.PathValue("id")
-		if appID == "" {
-			writeJSONError(w, http.StatusBadRequest, "app id is required")
+		_, appID, ok := requireAdminWithAppID(w, r, requireAdmin)
+		if !ok {
 			return
 		}
 		app, status, err := m.InspectStatus(r.Context(), appID)
@@ -161,12 +147,8 @@ func (m *Manager) AdminStatusHandler(requireAdmin AuthFunc) http.HandlerFunc {
 // AdminLogsHandler handles GET /api/admin/apps/{id}/logs.
 func (m *Manager) AdminLogsHandler(requireAdmin AuthFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if _, ok := requireAdmin(w, r); !ok {
-			return
-		}
-		appID := r.PathValue("id")
-		if appID == "" {
-			writeJSONError(w, http.StatusBadRequest, "app id is required")
+		_, appID, ok := requireAdminWithAppID(w, r, requireAdmin)
+		if !ok {
 			return
 		}
 		tail := 200
@@ -205,13 +187,8 @@ func (m *Manager) appActionHandler(
 	action func(ctx context.Context, actor Actor, appID string) (App, error),
 ) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		actor, ok := requireAdmin(w, r)
+		actor, appID, ok := requireAdminWithAppID(w, r, requireAdmin)
 		if !ok {
-			return
-		}
-		appID := r.PathValue("id")
-		if appID == "" {
-			writeJSONError(w, http.StatusBadRequest, "app id is required")
 			return
 		}
 		app, err := action(r.Context(), actor, appID)
@@ -221,6 +198,19 @@ func (m *Manager) appActionHandler(
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"app": app})
 	}
+}
+
+func requireAdminWithAppID(w http.ResponseWriter, r *http.Request, requireAdmin AuthFunc) (Actor, string, bool) {
+	actor, ok := requireAdmin(w, r)
+	if !ok {
+		return Actor{}, "", false
+	}
+	appID := r.PathValue("id")
+	if appID == "" {
+		writeJSONError(w, http.StatusBadRequest, "app id is required")
+		return Actor{}, "", false
+	}
+	return actor, appID, true
 }
 
 func writeAppError(w http.ResponseWriter, err error, fallbackMsg string) {

@@ -189,22 +189,14 @@ func (c *HTTPDockerClient) RestartContainer(ctx context.Context, containerID str
 
 // InspectContainer fetches live runtime status for a Docker container.
 func (c *HTTPDockerClient) InspectContainer(ctx context.Context, containerID string) (ContainerStatus, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/containers/"+url.PathEscape(containerID)+"/json", nil)
+	resp, err := c.get(ctx, "/containers/"+url.PathEscape(containerID)+"/json", "inspect", true)
 	if err != nil {
 		return ContainerStatus{}, err
 	}
-	resp, err := c.client.Do(req)
-	if err != nil {
-		return ContainerStatus{}, fmt.Errorf("docker inspect container: %w", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	if resp.StatusCode == http.StatusNotFound {
+	if resp == nil {
 		return ContainerStatus{State: "missing", Running: false}, nil
 	}
-	if resp.StatusCode >= 400 {
-		return ContainerStatus{}, fmt.Errorf("docker inspect container: status %d: %s", resp.StatusCode, readErrorBody(resp.Body))
-	}
+	defer func() { _ = resp.Body.Close() }()
 
 	var raw struct {
 		State struct {
@@ -230,26 +222,39 @@ func (c *HTTPDockerClient) ContainerLogs(ctx context.Context, containerID string
 	if tail <= 0 {
 		tail = 200
 	}
-	endpoint := fmt.Sprintf("%s/containers/%s/logs?stdout=1&stderr=1&tail=%d", c.baseURL, url.PathEscape(containerID), tail)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	path := fmt.Sprintf("/containers/%s/logs?stdout=1&stderr=1&tail=%d", url.PathEscape(containerID), tail)
+	resp, err := c.get(ctx, path, "logs", false)
 	if err != nil {
 		return "", err
 	}
-	resp, err := c.client.Do(req)
-	if err != nil {
-		return "", fmt.Errorf("docker container logs: %w", err)
-	}
 	defer func() { _ = resp.Body.Close() }()
-
-	if resp.StatusCode >= 400 {
-		return "", fmt.Errorf("docker container logs: status %d: %s", resp.StatusCode, readErrorBody(resp.Body))
-	}
 
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
 		return "", fmt.Errorf("docker container logs: %w", err)
 	}
 	return decodeDockerLogs(raw), nil
+}
+
+func (c *HTTPDockerClient) get(ctx context.Context, path, action string, allowNotFound bool) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+path, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := c.client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("docker %s container: %w", action, err)
+	}
+	if allowNotFound && resp.StatusCode == http.StatusNotFound {
+		_ = resp.Body.Close()
+		return nil, nil
+	}
+	if resp.StatusCode >= 400 {
+		msg := readErrorBody(resp.Body)
+		_ = resp.Body.Close()
+		return nil, fmt.Errorf("docker %s container: status %d: %s", action, resp.StatusCode, msg)
+	}
+	return resp, nil
 }
 
 func decodeDockerLogs(raw []byte) string {

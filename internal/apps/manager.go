@@ -438,16 +438,6 @@ func (m *Manager) UpdateEnv(ctx context.Context, actor Actor, appID string, env 
 	}
 
 	normEnv := normalizeEnv(env)
-	envJSON, err := json.Marshal(normEnv)
-	if err != nil {
-		return App{}, err
-	}
-
-	if _, err := m.pool.Exec(ctx, `UPDATE installed_apps SET env_config = $2, updated_at = now() WHERE id = $1`, app.ID, envJSON); err != nil {
-		return App{}, err
-	}
-	app.EnvConfig = normEnv
-
 	updated, err := m.recreateContainer(ctx, app, normEnv, app.Status == StatusRunning)
 	if err != nil {
 		return App{}, err
@@ -487,7 +477,7 @@ func (m *Manager) Update(ctx context.Context, actor Actor, appID string) (App, e
 		}
 	}
 
-	updated, err := m.recreateContainer(ctx, app, app.EnvConfig, true)
+	updated, err := m.recreateContainer(ctx, app, app.EnvConfig, app.Status == StatusRunning)
 	if err != nil {
 		return App{}, err
 	}
@@ -514,6 +504,11 @@ func (m *Manager) recreateContainer(ctx context.Context, app App, env map[string
 		return App{}, fmt.Errorf("%w: generate app token: %v", errOrchestration, err)
 	}
 
+	envJSON, err := json.Marshal(env)
+	if err != nil {
+		return App{}, err
+	}
+
 	var dbURL string
 	if app.DatabaseName != "" {
 		prov, err := provisionAppDatabase(ctx, m.pool, m.cfg.DatabaseURL, app.Subdomain)
@@ -521,6 +516,13 @@ func (m *Manager) recreateContainer(ctx context.Context, app App, env map[string
 			return App{}, fmt.Errorf("%w: provision database: %v", errOrchestration, err)
 		}
 		dbURL = prov.DatabaseURL
+	}
+
+	clearStaleContainer := func() {
+		_, _ = m.pool.Exec(context.Background(), `UPDATE installed_apps SET container_id = '', status = $2, updated_at = now() WHERE id = $1`, app.ID, string(StatusStopped))
+		if m.caddy != nil {
+			_ = m.caddy.RemoveAppRoute(context.Background(), caddyRouteID(app.Subdomain))
+		}
 	}
 
 	newContainerID := app.ContainerID
@@ -545,10 +547,13 @@ func (m *Manager) recreateContainer(ctx context.Context, app App, env map[string
 		}
 		newContainerID, err = m.docker.CreateContainer(ctx, spec)
 		if err != nil {
+			clearStaleContainer()
 			return App{}, fmt.Errorf("%w: create container: %v", errOrchestration, err)
 		}
 		if startAfterCreate {
 			if err := m.docker.StartContainer(ctx, newContainerID); err != nil {
+				_ = m.docker.RemoveContainer(context.Background(), newContainerID)
+				clearStaleContainer()
 				return App{}, fmt.Errorf("%w: start container: %v", errOrchestration, err)
 			}
 		}
@@ -566,9 +571,9 @@ func (m *Manager) recreateContainer(ctx context.Context, app App, env map[string
 
 	row := m.pool.QueryRow(ctx, `
 		UPDATE installed_apps
-		SET container_id = $2, app_token_hash = $3, status = $4, updated_at = now()
+		SET container_id = $2, app_token_hash = $3, status = $4, env_config = $5, updated_at = now()
 		WHERE id = $1
-		RETURNING `+appColumns, app.ID, newContainerID, tokenHash, string(targetStatus))
+		RETURNING `+appColumns, app.ID, newContainerID, tokenHash, string(targetStatus), envJSON)
 	return m.scanApp(row)
 }
 
