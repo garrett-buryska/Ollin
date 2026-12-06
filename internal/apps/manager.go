@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
 	"regexp"
 	"sort"
 	"strings"
@@ -22,6 +21,27 @@ const (
 	minHostPort = 8081
 	maxHostPort = 8999
 )
+
+// Status represents the lifecycle state of an attached App.
+type Status string
+
+const (
+	StatusPulling Status = "pulling"
+	StatusRunning Status = "running"
+	StatusStopped Status = "stopped"
+)
+
+// AuthMode controls how Caddy forward_auth and Ollin Core authenticate requests to an App.
+type AuthMode string
+
+const (
+	AuthModeProxyOnly AuthMode = "proxy_only"
+	AuthModeHeaders   AuthMode = "headers"
+)
+
+const appColumns = `id::text, slug, subdomain, name, description, version, image, source_type,
+	manifest_url, container_id, host_port, container_port, healthcheck,
+	auth_mode, env_config, volumes, status, created_at, updated_at`
 
 var (
 	subdomainPattern = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
@@ -52,10 +72,10 @@ type App struct {
 	HostPort      int               `json:"host_port"`
 	ContainerPort int               `json:"container_port"`
 	Healthcheck   string            `json:"healthcheck,omitempty"`
-	AuthMode      string            `json:"auth_mode"`
+	AuthMode      AuthMode          `json:"auth_mode"`
 	EnvConfig     map[string]string `json:"env_config,omitempty"`
 	Volumes       []string          `json:"volumes,omitempty"`
-	Status        string            `json:"status"`
+	Status        Status            `json:"status"`
 	URL           string            `json:"url"`
 	CreatedAt     time.Time         `json:"created_at"`
 	UpdatedAt     time.Time         `json:"updated_at"`
@@ -67,20 +87,10 @@ type AttachRawOCIInput struct {
 	Subdomain     string            `json:"subdomain"`
 	Image         string            `json:"image"`
 	ContainerPort int               `json:"container_port"`
-	AuthMode      string            `json:"auth_mode,omitempty"`
+	AuthMode      AuthMode          `json:"auth_mode,omitempty"`
 	Env           map[string]string `json:"env,omitempty"`
 	Volumes       []string          `json:"volumes,omitempty"`
 }
-
-// Actor identifies the authenticated Member performing an App action.
-type Actor struct {
-	ID       string
-	Username string
-	IsAdmin  bool
-}
-
-// AuthFunc extracts and authorizes the caller for an App endpoint.
-type AuthFunc func(w http.ResponseWriter, r *http.Request) (Actor, bool)
 
 // Manager orchestrates App persistence, Docker containers, and Caddy routes.
 type Manager struct {
@@ -100,6 +110,16 @@ func NewManager(pool *pgxpool.Pool, cfg config.Config, docker DockerClient, cadd
 		caddy:  caddy,
 		audit:  audit.NewStore(pool),
 	}
+}
+
+// NewDefaultManager constructs an Apps Manager wired to the configured Docker socket and Caddy Admin API.
+func NewDefaultManager(pool *pgxpool.Pool, cfg config.Config) *Manager {
+	return NewManager(
+		pool,
+		cfg,
+		NewHTTPDockerClient(cfg.DockerSocket),
+		NewHTTPCaddyClient(cfg.CaddyAdminURL, "127.0.0.1:8080"),
+	)
 }
 
 // AttachRawOCI persists an App, pulls and starts its container, and syncs its Caddy route.
@@ -206,7 +226,7 @@ func (m *Manager) ReconcileRoutes(ctx context.Context) error {
 	var errs []error
 	for _, app := range appsList {
 		route := CaddyRoute{
-			ID:       caddyRouteID(app.Slug),
+			ID:       caddyRouteID(app.Subdomain),
 			Host:     m.cfg.AppHost(app.Subdomain),
 			Upstream: fmt.Sprintf("127.0.0.1:%d", app.HostPort),
 		}
@@ -217,73 +237,17 @@ func (m *Manager) ReconcileRoutes(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-// AdminAttachHandler handles POST /api/admin/apps.
-func (m *Manager) AdminAttachHandler(requireAdmin AuthFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		actor, ok := requireAdmin(w, r)
-		if !ok {
-			return
-		}
-		var in AttachRawOCIInput
-		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&in); err != nil {
-			writeJSONError(w, http.StatusBadRequest, "invalid JSON body")
-			return
-		}
-
-		app, err := m.AttachRawOCI(r.Context(), actor, in)
-		if err != nil {
-			switch {
-			case errors.Is(err, errValidation):
-				writeJSONError(w, http.StatusBadRequest, err.Error())
-			case errors.Is(err, errConflict):
-				writeJSONError(w, http.StatusConflict, err.Error())
-			case errors.Is(err, errOrchestration):
-				writeJSONError(w, http.StatusBadGateway, err.Error())
-			default:
-				writeJSONError(w, http.StatusInternalServerError, "failed to attach app")
-			}
-			return
-		}
-		writeJSON(w, http.StatusCreated, map[string]any{"app": app})
-	}
-}
-
-// AdminListHandler handles GET /api/admin/apps.
-func (m *Manager) AdminListHandler(requireAdmin AuthFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		if _, ok := requireAdmin(w, r); !ok {
-			return
-		}
-		items, err := m.ListAdmin(r.Context())
-		if err != nil {
-			writeJSONError(w, http.StatusInternalServerError, "failed to list apps")
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]any{"apps": items})
-	}
-}
-
-// LauncherListHandler handles GET /api/apps for authenticated Members.
-func (m *Manager) LauncherListHandler(requireAuth AuthFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		if _, ok := requireAuth(w, r); !ok {
-			return
-		}
-		items, err := m.ListRunning(r.Context())
-		if err != nil {
-			writeJSONError(w, http.StatusInternalServerError, "failed to list apps")
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]any{"apps": items})
-	}
-}
-
 func (m *Manager) insertPullingApp(ctx context.Context, in AttachRawOCIInput) (string, int, error) {
 	tx, err := m.pool.Begin(ctx)
 	if err != nil {
 		return "", 0, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+
+	// Serialize host_port allocation across concurrent attach transactions.
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('installed_apps_port_alloc'))`); err != nil {
+		return "", 0, err
+	}
 
 	hostPort, err := allocateHostPort(ctx, tx)
 	if err != nil {
@@ -305,9 +269,9 @@ func (m *Manager) insertPullingApp(ctx context.Context, in AttachRawOCIInput) (s
 			slug, subdomain, name, image, source_type, host_port, container_port,
 			auth_mode, env_config, volumes, status
 		)
-		VALUES ($1, $2, $3, $4, 'oci', $5, $6, $7, $8, $9, 'pulling')
+		VALUES ($1, $2, $3, $4, 'oci', $5, $6, $7, $8, $9, $10)
 		RETURNING id::text
-	`, in.Subdomain, in.Subdomain, in.Name, in.Image, hostPort, in.ContainerPort, in.AuthMode, envJSON, volJSON).Scan(&id)
+	`, in.Subdomain, in.Subdomain, in.Name, in.Image, hostPort, in.ContainerPort, string(in.AuthMode), envJSON, volJSON, string(StatusPulling)).Scan(&id)
 	if err != nil {
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
@@ -323,39 +287,18 @@ func (m *Manager) insertPullingApp(ctx context.Context, in AttachRawOCIInput) (s
 }
 
 func (m *Manager) markRunning(ctx context.Context, appID, containerID string) (App, error) {
-	var app App
-	var envRaw, volRaw []byte
-	err := m.pool.QueryRow(ctx, `
+	row := m.pool.QueryRow(ctx, `
 		UPDATE installed_apps
-		SET container_id = $2, status = 'running', updated_at = now()
+		SET container_id = $2, status = $3, updated_at = now()
 		WHERE id = $1
-		RETURNING id::text, slug, subdomain, name, description, version, image, source_type,
-		          manifest_url, container_id, host_port, container_port, healthcheck,
-		          auth_mode, env_config, volumes, status, created_at, updated_at
-	`, appID, containerID).Scan(
-		&app.ID, &app.Slug, &app.Subdomain, &app.Name, &app.Description, &app.Version,
-		&app.Image, &app.SourceType, &app.ManifestURL, &app.ContainerID, &app.HostPort,
-		&app.ContainerPort, &app.Healthcheck, &app.AuthMode, &envRaw, &volRaw,
-		&app.Status, &app.CreatedAt, &app.UpdatedAt,
-	)
-	if err != nil {
-		return App{}, err
-	}
-	_ = json.Unmarshal(envRaw, &app.EnvConfig)
-	_ = json.Unmarshal(volRaw, &app.Volumes)
-	app.URL = m.cfg.AppOrigin(app.Subdomain, app.HostPort)
-	return app, nil
+		RETURNING `+appColumns, appID, containerID, string(StatusRunning))
+	return m.scanApp(row)
 }
 
 func (m *Manager) listApps(ctx context.Context, runningOnly bool) ([]App, error) {
-	query := `
-		SELECT id::text, slug, subdomain, name, description, version, image, source_type,
-		       manifest_url, container_id, host_port, container_port, healthcheck,
-		       auth_mode, env_config, volumes, status, created_at, updated_at
-		FROM installed_apps
-	`
+	query := `SELECT ` + appColumns + ` FROM installed_apps`
 	if runningOnly {
-		query += ` WHERE status = 'running'`
+		query += ` WHERE status = '` + string(StatusRunning) + `'`
 	}
 	query += ` ORDER BY created_at ASC`
 
@@ -367,22 +310,30 @@ func (m *Manager) listApps(ctx context.Context, runningOnly bool) ([]App, error)
 
 	appsList := make([]App, 0)
 	for rows.Next() {
-		var app App
-		var envRaw, volRaw []byte
-		if err := rows.Scan(
-			&app.ID, &app.Slug, &app.Subdomain, &app.Name, &app.Description, &app.Version,
-			&app.Image, &app.SourceType, &app.ManifestURL, &app.ContainerID, &app.HostPort,
-			&app.ContainerPort, &app.Healthcheck, &app.AuthMode, &envRaw, &volRaw,
-			&app.Status, &app.CreatedAt, &app.UpdatedAt,
-		); err != nil {
+		app, err := m.scanApp(rows)
+		if err != nil {
 			return nil, err
 		}
-		_ = json.Unmarshal(envRaw, &app.EnvConfig)
-		_ = json.Unmarshal(volRaw, &app.Volumes)
-		app.URL = m.cfg.AppOrigin(app.Subdomain, app.HostPort)
 		appsList = append(appsList, app)
 	}
 	return appsList, rows.Err()
+}
+
+func (m *Manager) scanApp(row pgx.Row) (App, error) {
+	var app App
+	var envRaw, volRaw []byte
+	if err := row.Scan(
+		&app.ID, &app.Slug, &app.Subdomain, &app.Name, &app.Description, &app.Version,
+		&app.Image, &app.SourceType, &app.ManifestURL, &app.ContainerID, &app.HostPort,
+		&app.ContainerPort, &app.Healthcheck, &app.AuthMode, &envRaw, &volRaw,
+		&app.Status, &app.CreatedAt, &app.UpdatedAt,
+	); err != nil {
+		return App{}, err
+	}
+	_ = json.Unmarshal(envRaw, &app.EnvConfig)
+	_ = json.Unmarshal(volRaw, &app.Volumes)
+	app.URL = m.cfg.AppOrigin(app.Subdomain, app.HostPort)
+	return app, nil
 }
 
 func allocateHostPort(ctx context.Context, tx pgx.Tx) (int, error) {
@@ -434,11 +385,11 @@ func normalizeRawOCIInput(in AttachRawOCIInput) (AttachRawOCIInput, error) {
 		name = sub
 	}
 
-	authMode := strings.TrimSpace(in.AuthMode)
+	authMode := AuthMode(strings.TrimSpace(string(in.AuthMode)))
 	if authMode == "" {
-		authMode = "proxy_only"
+		authMode = AuthModeProxyOnly
 	}
-	if authMode != "proxy_only" && authMode != "headers" {
+	if authMode != AuthModeProxyOnly && authMode != AuthModeHeaders {
 		return AttachRawOCIInput{}, errors.New("auth_mode must be proxy_only or headers")
 	}
 
@@ -485,16 +436,6 @@ func formatEnvSlice(env map[string]string) []string {
 	return out
 }
 
-func caddyRouteID(slug string) string {
-	return "ollin_app_" + slug
-}
-
-func writeJSON(w http.ResponseWriter, status int, payload any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(payload)
-}
-
-func writeJSONError(w http.ResponseWriter, status int, msg string) {
-	writeJSON(w, status, map[string]string{"error": msg})
+func caddyRouteID(subdomain string) string {
+	return "ollin_app_" + subdomain
 }

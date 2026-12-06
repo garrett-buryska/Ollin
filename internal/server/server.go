@@ -31,12 +31,7 @@ func NewWithDeps(pool *pgxpool.Pool, cfg config.Config, deps Deps) http.Handler 
 	auditStore := audit.NewStore(pool)
 	appsMgr := deps.Apps
 	if appsMgr == nil {
-		appsMgr = apps.NewManager(
-			pool,
-			cfg,
-			apps.NewHTTPDockerClient(cfg.DockerSocket),
-			apps.NewHTTPCaddyClient(cfg.CaddyAdminURL, "127.0.0.1:8080"),
-		)
+		appsMgr = apps.NewDefaultManager(pool, cfg)
 	}
 
 	mux.HandleFunc("POST /api/auth/login", authHandler.Login)

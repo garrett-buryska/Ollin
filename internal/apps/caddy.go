@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -90,8 +89,7 @@ func (c *HTTPCaddyClient) UpsertAppRoute(ctx context.Context, route CaddyRoute) 
 	defer func() { _ = postResp.Body.Close() }()
 
 	if postResp.StatusCode >= 400 {
-		msg, _ := io.ReadAll(io.LimitReader(postResp.Body, 4096))
-		return fmt.Errorf("caddy create route %s: status %d: %s", route.ID, postResp.StatusCode, strings.TrimSpace(string(msg)))
+		return fmt.Errorf("caddy create route %s: status %d: %s", route.ID, postResp.StatusCode, readErrorBody(postResp.Body))
 	}
 	return nil
 }
@@ -111,8 +109,7 @@ func (c *HTTPCaddyClient) RemoveAppRoute(ctx context.Context, routeID string) er
 	if resp.StatusCode == http.StatusNotFound || resp.StatusCode < 400 {
 		return nil
 	}
-	msg, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-	return fmt.Errorf("caddy delete route %s: status %d: %s", routeID, resp.StatusCode, strings.TrimSpace(string(msg)))
+	return fmt.Errorf("caddy delete route %s: status %d: %s", routeID, resp.StatusCode, readErrorBody(resp.Body))
 }
 
 func buildCaddyRouteJSON(route CaddyRoute, ollinUpstream string) map[string]any {

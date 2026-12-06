@@ -85,12 +85,7 @@ func run(ctx context.Context, args []string, stdout io.Writer) error {
 		}()
 	}
 
-	appsMgr := apps.NewManager(
-		pool,
-		cfg,
-		apps.NewHTTPDockerClient(cfg.DockerSocket),
-		apps.NewHTTPCaddyClient(cfg.CaddyAdminURL, "127.0.0.1:8080"),
-	)
+	appsMgr := apps.NewDefaultManager(pool, cfg)
 	if err := appsMgr.ReconcileRoutes(ctx); err != nil {
 		log.Printf("app route reconciliation warning: %v", err)
 	}

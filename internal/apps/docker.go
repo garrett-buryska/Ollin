@@ -74,8 +74,7 @@ func (c *HTTPDockerClient) PullImage(ctx context.Context, image string) error {
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode >= 400 {
-		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return fmt.Errorf("docker pull %s: status %d: %s", image, resp.StatusCode, strings.TrimSpace(string(msg)))
+		return fmt.Errorf("docker pull %s: status %d: %s", image, resp.StatusCode, readErrorBody(resp.Body))
 	}
 
 	scanner := bufio.NewScanner(resp.Body)
@@ -184,8 +183,7 @@ func (c *HTTPDockerClient) RemoveContainer(ctx context.Context, containerID stri
 	if resp.StatusCode == http.StatusNotFound || resp.StatusCode < 400 {
 		return nil
 	}
-	msg, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-	return fmt.Errorf("docker remove container: status %d: %s", resp.StatusCode, strings.TrimSpace(string(msg)))
+	return fmt.Errorf("docker remove container: status %d: %s", resp.StatusCode, readErrorBody(resp.Body))
 }
 
 func (c *HTTPDockerClient) postAction(ctx context.Context, path, action string) error {
@@ -206,8 +204,12 @@ func (c *HTTPDockerClient) postAction(ctx context.Context, path, action string) 
 		return nil
 	}
 	if resp.StatusCode >= 400 {
-		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return fmt.Errorf("docker %s container: status %d: %s", action, resp.StatusCode, strings.TrimSpace(string(msg)))
+		return fmt.Errorf("docker %s container: status %d: %s", action, resp.StatusCode, readErrorBody(resp.Body))
 	}
 	return nil
+}
+
+func readErrorBody(r io.Reader) string {
+	msg, _ := io.ReadAll(io.LimitReader(r, 4096))
+	return strings.TrimSpace(string(msg))
 }
