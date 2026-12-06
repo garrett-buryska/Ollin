@@ -288,12 +288,10 @@ export function AppsAdmin({ onBack }: AppsAdminProps) {
       }
       let attached = body.app;
       if (iconFile) {
-        const formData = new FormData();
-        formData.append("icon", iconFile);
         const iconRes = await fetch(`/api/admin/apps/${encodeURIComponent(attached.id)}/icon`, {
           method: "PUT",
           credentials: "same-origin",
-          body: formData,
+          body: buildIconFormData(iconFile),
         });
         const iconBody = (await iconRes.json().catch(() => ({}))) as {
           app?: AttachedApp;
@@ -420,33 +418,42 @@ export function AppsAdmin({ onBack }: AppsAdminProps) {
     setLogsAppId(null);
   }
 
-  function handleSaveIcon(appId: string) {
+  function buildIconFormData(file: File): FormData {
+    const formData = new FormData();
+    formData.append("icon", file);
+    return formData;
+  }
+
+  function handleSaveIcon(app: AttachedApp) {
     if (editingIconFile) {
-      const formData = new FormData();
-      formData.append("icon", editingIconFile);
       return runAppMutation(
-        appId,
-        `/api/admin/apps/${encodeURIComponent(appId)}/icon`,
+        app.id,
+        `/api/admin/apps/${encodeURIComponent(app.id)}/icon`,
         {
           method: "PUT",
-          body: formData,
+          body: buildIconFormData(editingIconFile),
         },
-        "Failed to upload custom icon",
+        "Failed to upload custom App icon",
         () => {
           setEditingIconAppId(null);
           setEditingIconFile(null);
         },
       );
     }
+    const trimmed = editingIconInput.trim();
+    if (!trimmed && !app.icon && app.icon_url) {
+      setEditingIconAppId(null);
+      return Promise.resolve();
+    }
     return runAppMutation(
-      appId,
-      `/api/admin/apps/${encodeURIComponent(appId)}/icon`,
+      app.id,
+      `/api/admin/apps/${encodeURIComponent(app.id)}/icon`,
       {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ icon: editingIconInput.trim() }),
+        body: JSON.stringify({ icon: trimmed }),
       },
-      "Failed to update app icon",
+      "Failed to update App icon",
       () => setEditingIconAppId(null),
     );
   }
@@ -456,7 +463,7 @@ export function AppsAdmin({ onBack }: AppsAdminProps) {
       appId,
       `/api/admin/apps/${encodeURIComponent(appId)}/icon`,
       { method: "DELETE" },
-      "Failed to clear app icon",
+      "Failed to clear App icon",
       () => {
         setEditingIconAppId(null);
         setEditingIconInput("");
@@ -1146,7 +1153,7 @@ export function AppsAdmin({ onBack }: AppsAdminProps) {
                       <button
                         type="button"
                         disabled={busyAppId === app.id}
-                        onClick={() => handleSaveIcon(app.id)}
+                        onClick={() => handleSaveIcon(app)}
                         className="rounded-lg bg-stone-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-stone-800 disabled:opacity-50"
                       >
                         Save Icon

@@ -1393,67 +1393,55 @@ func ValidateUploadedIcon(data []byte) (string, error) {
 
 // SetCustomIcon stores an uploaded custom icon image for a raw OCI App.
 func (m *Manager) SetCustomIcon(ctx context.Context, actor Actor, appID string, data []byte) (App, error) {
-	app, err := m.getAppByID(ctx, appID)
-	if err != nil {
-		return App{}, err
-	}
-	if app.SourceType != string(SourceTypeOCI) {
-		return App{}, fmt.Errorf("%w: custom icons are only supported for raw OCI apps", errValidation)
-	}
 	contentType, err := ValidateUploadedIcon(data)
 	if err != nil {
 		return App{}, fmt.Errorf("%w: %v", errValidation, err)
 	}
-
-	row := m.pool.QueryRow(ctx, `
-		UPDATE installed_apps
-		SET icon = '', icon_data = $2, icon_content_type = $3, updated_at = now()
-		WHERE id = $1
-		RETURNING `+appColumns, appID, data, contentType)
-	updated, err := m.scanApp(row)
-	if err != nil {
-		return App{}, err
-	}
-
-	_ = m.audit.Record(ctx, audit.Input{
-		ActorID:       actorIDPtr(actor),
-		ActorUsername: actor.Username,
-		Category:      audit.CategorySecurity,
-		Action:        "admin.app.icon_update",
-		TargetType:    "app",
-		TargetID:      updated.ID,
-		Metadata: map[string]any{
-			"slug":         updated.Slug,
-			"content_type": contentType,
-		},
+	return m.updateRawOCIIcon(ctx, actor, appID, "", data, contentType, map[string]any{
+		"content_type": contentType,
 	})
-	return updated, nil
 }
 
 // SetIconPathOrURL updates or clears the icon path/URL for a raw OCI App, clearing any stored icon bytes.
 func (m *Manager) SetIconPathOrURL(ctx context.Context, actor Actor, appID, rawIcon string) (App, error) {
+	validated, err := validateOptionalRawOCIIcon(rawIcon)
+	if err != nil {
+		return App{}, fmt.Errorf("%w: %v", errValidation, err)
+	}
+	return m.updateRawOCIIcon(ctx, actor, appID, validated, nil, "", map[string]any{
+		"icon": validated,
+	})
+}
+
+func (m *Manager) updateRawOCIIcon(
+	ctx context.Context,
+	actor Actor,
+	appID string,
+	iconPath string,
+	iconData []byte,
+	contentType string,
+	auditMeta map[string]any,
+) (App, error) {
 	app, err := m.getAppByID(ctx, appID)
 	if err != nil {
 		return App{}, err
 	}
 	if app.SourceType != string(SourceTypeOCI) {
-		return App{}, fmt.Errorf("%w: custom icons are only supported for raw OCI apps", errValidation)
-	}
-	validated, err := validateOptionalRawOCIIcon(rawIcon)
-	if err != nil {
-		return App{}, fmt.Errorf("%w: %v", errValidation, err)
+		return App{}, fmt.Errorf("%w: custom icons are only supported for raw OCI Apps", errValidation)
 	}
 
 	row := m.pool.QueryRow(ctx, `
 		UPDATE installed_apps
-		SET icon = $2, icon_data = NULL, icon_content_type = '', updated_at = now()
+		SET icon = $2, icon_data = $3, icon_content_type = $4, updated_at = now()
 		WHERE id = $1
-		RETURNING `+appColumns, appID, validated)
+		RETURNING `+appColumns, appID, iconPath, iconData, contentType)
 	updated, err := m.scanApp(row)
 	if err != nil {
 		return App{}, err
 	}
 
+	meta := map[string]any{"slug": updated.Slug}
+	maps.Copy(meta, auditMeta)
 	_ = m.audit.Record(ctx, audit.Input{
 		ActorID:       actorIDPtr(actor),
 		ActorUsername: actor.Username,
@@ -1461,10 +1449,7 @@ func (m *Manager) SetIconPathOrURL(ctx context.Context, actor Actor, appID, rawI
 		Action:        "admin.app.icon_update",
 		TargetType:    "app",
 		TargetID:      updated.ID,
-		Metadata: map[string]any{
-			"slug": updated.Slug,
-			"icon": validated,
-		},
+		Metadata:      meta,
 	})
 	return updated, nil
 }

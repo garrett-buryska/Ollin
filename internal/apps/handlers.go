@@ -356,7 +356,7 @@ func (m *Manager) AdminUpdateIconHandler(requireAdmin AuthFunc) http.HandlerFunc
 			}
 			app, err := m.SetCustomIcon(r.Context(), actor, appID, data)
 			if err != nil {
-				writeAppError(w, err, "failed to update app icon")
+				writeAppError(w, err, "failed to update App icon")
 				return
 			}
 			writeJSON(w, http.StatusOK, map[string]any{"app": app})
@@ -372,7 +372,7 @@ func (m *Manager) AdminUpdateIconHandler(requireAdmin AuthFunc) http.HandlerFunc
 		}
 		app, err := m.SetIconPathOrURL(r.Context(), actor, appID, body.Icon)
 		if err != nil {
-			writeAppError(w, err, "failed to update app icon")
+			writeAppError(w, err, "failed to update App icon")
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"app": app})
@@ -388,7 +388,7 @@ func (m *Manager) AdminDeleteIconHandler(requireAdmin AuthFunc) http.HandlerFunc
 		}
 		app, err := m.SetIconPathOrURL(r.Context(), actor, appID, "")
 		if err != nil {
-			writeAppError(w, err, "failed to clear app icon")
+			writeAppError(w, err, "failed to clear App icon")
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"app": app})
@@ -413,7 +413,7 @@ func (m *Manager) AppIconHandler(requireAuth AuthFunc) http.HandlerFunc {
 		}
 		w.Header().Set("Content-Type", contentType)
 		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.Header().Set("Cache-Control", "public, max-age=3600")
+		w.Header().Set("Cache-Control", "private, max-age=3600")
 		if contentType == "image/svg+xml" {
 			w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'")
 		}
