@@ -222,8 +222,8 @@ http://ollin.${domain}:8880 {
 EOF
   run_root install -m 0644 "$tmp_caddy" "$CADDYFILE_PATH"
   rm -f "$tmp_caddy"
-  run_root systemctl reload caddy
-  log "Configured ${CADDYFILE_PATH} (Admin API on ${bridge_gw}:2019) and reloaded Caddy."
+  run_root systemctl restart caddy
+  log "Configured ${CADDYFILE_PATH} (Admin API on ${bridge_gw}:2019) and restarted Caddy."
 }
 
 configure_cloudflared_service() {
@@ -244,7 +244,7 @@ configure_cloudflared_service() {
 
 start_ollin_stack() {
   log "Starting Ollin Core Compose stack..."
-  docker compose --env-file "$ENV_FILE" -f "$COMPOSE_DEST" pull || true
+  docker compose --env-file "$ENV_FILE" -f "$COMPOSE_DEST" pull
   docker compose --env-file "$ENV_FILE" -f "$COMPOSE_DEST" up -d --remove-orphans
 }
 

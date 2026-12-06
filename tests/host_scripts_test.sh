@@ -160,9 +160,9 @@ EOF
   assert_contains "$caddy_content" "(ollin_forward_auth)" "Caddyfile ollin_forward_auth snippet"
   assert_contains "$caddy_content" "http://ollin.home.example.com:8880" "Caddyfile ollin site block"
 
-  # cloudflared service installed with token and Caddy reloaded
+  # cloudflared service installed with token and Caddy restarted
   assert_contains "$log_content" "cloudflared service install cf-tunnel-token-123" "cloudflared service install"
-  assert_contains "$log_content" "systemctl reload caddy" "caddy reload"
+  assert_contains "$log_content" "systemctl restart caddy" "caddy restart"
 
   # Compose stack started
   assert_contains "$log_content" "docker compose --env-file ${ollin_dir}/.env -f ${ollin_dir}/compose.yml up -d" "docker compose up"
