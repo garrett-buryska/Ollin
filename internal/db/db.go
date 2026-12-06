@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"sort"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/crypto/bcrypt"
 )
@@ -133,34 +134,41 @@ func ResetAdmin(ctx context.Context, pool *pgxpool.Pool, username, password stri
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	var adminID string
-	if username != "" {
-		err = tx.QueryRow(ctx, `
-			UPDATE members
-			SET username = $1,
-			    password_hash = $2,
-			    disabled_at = NULL,
-			    totp_secret = NULL,
-			    totp_pending_secret = NULL,
-			    totp_enrolled_at = NULL,
-			    updated_at = now()
-			WHERE role = 'admin'
-			RETURNING id::text
-		`, username, string(hash)).Scan(&adminID)
-	} else {
-		err = tx.QueryRow(ctx, `
-			UPDATE members
-			SET password_hash = $1,
-			    disabled_at = NULL,
-			    totp_secret = NULL,
-			    totp_pending_secret = NULL,
-			    totp_enrolled_at = NULL,
-			    updated_at = now()
-			WHERE role = 'admin'
-			RETURNING id::text
-		`, string(hash)).Scan(&adminID)
-	}
+	err = tx.QueryRow(ctx, `
+		UPDATE members
+		SET username = COALESCE(NULLIF($1, ''), username),
+		    password_hash = $2,
+		    disabled_at = NULL,
+		    updated_at = now()
+		WHERE role = 'admin'
+		RETURNING id::text
+	`, username, string(hash)).Scan(&adminID)
 	if err != nil {
 		return fmt.Errorf("reset admin member: %w", err)
+	}
+
+	if err := ClearMemberAuth(ctx, tx, adminID); err != nil {
+		return fmt.Errorf("clear admin auth data: %w", err)
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("commit reset-admin: %w", err)
+	}
+
+	return nil
+}
+
+// ClearMemberAuth clears a Member's TOTP secret/enrollment, recovery codes, passkeys, and active sessions.
+func ClearMemberAuth(ctx context.Context, tx pgx.Tx, memberID string) error {
+	if _, err := tx.Exec(ctx, `
+		UPDATE members
+		SET totp_secret = NULL,
+		    totp_pending_secret = NULL,
+		    totp_enrolled_at = NULL,
+		    updated_at = now()
+		WHERE id = $1
+	`, memberID); err != nil {
+		return err
 	}
 
 	for _, query := range []string{
@@ -168,14 +176,9 @@ func ResetAdmin(ctx context.Context, pool *pgxpool.Pool, username, password stri
 		`DELETE FROM passkeys WHERE member_id = $1`,
 		`DELETE FROM sessions WHERE member_id = $1`,
 	} {
-		if _, err := tx.Exec(ctx, query, adminID); err != nil {
-			return fmt.Errorf("clear admin auth data: %w", err)
+		if _, err := tx.Exec(ctx, query, memberID); err != nil {
+			return err
 		}
 	}
-
-	if err := tx.Commit(ctx); err != nil {
-		return fmt.Errorf("commit reset-admin: %w", err)
-	}
-
 	return nil
 }

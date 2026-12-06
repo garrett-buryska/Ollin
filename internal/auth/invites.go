@@ -14,15 +14,25 @@ import (
 
 const defaultInviteHours = 168 // 7 days
 
+// InviteStatus represents the lifecycle state of an Invite.
+type InviteStatus string
+
+const (
+	InvitePending InviteStatus = "pending"
+	InviteUsed    InviteStatus = "used"
+	InviteRevoked InviteStatus = "revoked"
+	InviteExpired InviteStatus = "expired"
+)
+
 // InviteSummary is the Admin-facing representation of a Household Invite.
 type InviteSummary struct {
-	ID             string     `json:"id"`
-	Status         string     `json:"status"`
-	ExpiresAt      time.Time  `json:"expires_at"`
-	CreatedAt      time.Time  `json:"created_at"`
-	UsedAt         *time.Time `json:"used_at,omitempty"`
-	UsedByUsername *string    `json:"used_by_username,omitempty"`
-	RevokedAt      *time.Time `json:"revoked_at,omitempty"`
+	ID             string       `json:"id"`
+	Status         InviteStatus `json:"status"`
+	ExpiresAt      time.Time    `json:"expires_at"`
+	CreatedAt      time.Time    `json:"created_at"`
+	UsedAt         *time.Time   `json:"used_at,omitempty"`
+	UsedByUsername *string      `json:"used_by_username,omitempty"`
+	RevokedAt      *time.Time   `json:"revoked_at,omitempty"`
 }
 
 func (h *Handler) requireAdmin(w http.ResponseWriter, r *http.Request) (sessionInfo, bool) {
@@ -37,17 +47,17 @@ func (h *Handler) requireAdmin(w http.ResponseWriter, r *http.Request) (sessionI
 	return info, true
 }
 
-func inviteStatus(expiresAt time.Time, usedAt, revokedAt *time.Time) string {
+func inviteStatus(expiresAt time.Time, usedAt, revokedAt *time.Time) InviteStatus {
 	if usedAt != nil {
-		return "used"
+		return InviteUsed
 	}
 	if revokedAt != nil {
-		return "revoked"
+		return InviteRevoked
 	}
 	if !expiresAt.After(time.Now().UTC()) {
-		return "expired"
+		return InviteExpired
 	}
-	return "pending"
+	return InvitePending
 }
 
 // CreateInvite generates a new single-use, expiring Household Invite.
@@ -92,7 +102,7 @@ func (h *Handler) CreateInvite(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusInternalServerError, "failed to create invite")
 		return
 	}
-	inv.Status = "pending"
+	inv.Status = InvitePending
 
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"token":       rawToken,
@@ -147,7 +157,7 @@ func (h *Handler) RevokeInvite(w http.ResponseWriter, r *http.Request) {
 	tag, err := h.pool.Exec(r.Context(), `
 		UPDATE invites
 		SET revoked_at = now()
-		WHERE id = $1 AND used_at IS NULL AND revoked_at IS NULL
+		WHERE id = $1 AND used_at IS NULL AND revoked_at IS NULL AND expires_at > now()
 	`, inviteID)
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, "invalid invite id")
@@ -186,8 +196,8 @@ func (h *Handler) GetInvite(w http.ResponseWriter, r *http.Request) {
 	}
 
 	status := inviteStatus(expiresAt, usedAt, revokedAt)
-	if status != "pending" {
-		writeJSONError(w, http.StatusGone, "invite is "+status)
+	if status != InvitePending {
+		writeJSONError(w, http.StatusGone, "invite is "+string(status))
 		return
 	}
 
@@ -255,8 +265,8 @@ func (h *Handler) AcceptInvite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if status := inviteStatus(expiresAt, usedAt, revokedAt); status != "pending" {
-		writeJSONError(w, http.StatusGone, "invite is "+status)
+	if status := inviteStatus(expiresAt, usedAt, revokedAt); status != InvitePending {
+		writeJSONError(w, http.StatusGone, "invite is "+string(status))
 		return
 	}
 

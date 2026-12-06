@@ -3,6 +3,8 @@ package auth
 import (
 	"net/http"
 	"time"
+
+	"github.com/garrett-buryska/ollin/internal/db"
 )
 
 // MemberSummary is the Admin-facing representation of a Household Member.
@@ -163,32 +165,19 @@ func (h *Handler) ResetMemberAuth(w http.ResponseWriter, r *http.Request) {
 	}
 	defer func() { _ = tx.Rollback(r.Context()) }()
 
-	tag, err := tx.Exec(r.Context(), `
-		UPDATE members
-		SET totp_secret = NULL,
-		    totp_pending_secret = NULL,
-		    totp_enrolled_at = NULL,
-		    updated_at = now()
-		WHERE id = $1
-	`, targetID)
-	if err != nil {
+	var exists bool
+	if err := tx.QueryRow(r.Context(), `SELECT EXISTS (SELECT 1 FROM members WHERE id = $1)`, targetID).Scan(&exists); err != nil {
 		writeJSONError(w, http.StatusBadRequest, "invalid member id")
 		return
 	}
-	if tag.RowsAffected() == 0 {
+	if !exists {
 		writeJSONError(w, http.StatusNotFound, "member not found")
 		return
 	}
 
-	for _, query := range []string{
-		`DELETE FROM recovery_codes WHERE member_id = $1`,
-		`DELETE FROM passkeys WHERE member_id = $1`,
-		`DELETE FROM sessions WHERE member_id = $1`,
-	} {
-		if _, err := tx.Exec(r.Context(), query, targetID); err != nil {
-			writeJSONError(w, http.StatusInternalServerError, "database error")
-			return
-		}
+	if err := db.ClearMemberAuth(r.Context(), tx, targetID); err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "database error")
+		return
 	}
 
 	if err := tx.Commit(r.Context()); err != nil {

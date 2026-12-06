@@ -2,26 +2,20 @@ package server_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/pquerna/otp/totp"
 )
 
-func loginAndEnrollAdmin(t *testing.T, handler http.Handler) *http.Cookie {
+func enrollMemberTOTP(t *testing.T, handler http.Handler, cookie *http.Cookie) *http.Cookie {
 	t.Helper()
-	rec := postLogin(t, handler, "admin", "correct-horse-battery-staple")
-	if rec.Code != http.StatusOK {
-		t.Fatalf("admin login status = %d, want 200: %s", rec.Code, rec.Body.String())
-	}
-	cookie := findSessionCookie(t, rec)
-	if cookie == nil {
-		t.Fatal("missing admin session cookie")
-	}
-
 	setupReq := httptest.NewRequest(http.MethodPost, "/api/auth/totp/enroll/setup", nil)
 	setupReq.AddCookie(cookie)
 	setupRec := httptest.NewRecorder()
@@ -56,6 +50,19 @@ func loginAndEnrollAdmin(t *testing.T, handler http.Handler) *http.Cookie {
 		return upgraded
 	}
 	return cookie
+}
+
+func loginAndEnrollAdmin(t *testing.T, handler http.Handler) *http.Cookie {
+	t.Helper()
+	rec := postLogin(t, handler, "admin", "correct-horse-battery-staple")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("admin login status = %d, want 200: %s", rec.Code, rec.Body.String())
+	}
+	cookie := findSessionCookie(t, rec)
+	if cookie == nil {
+		t.Fatal("missing admin session cookie")
+	}
+	return enrollMemberTOTP(t, handler, cookie)
 }
 
 func TestAdminInviteLifecycle(t *testing.T) {
@@ -230,27 +237,7 @@ func TestInviteOnboardingAndAuthorization(t *testing.T) {
 	}
 
 	// 4. Alice enrolls TOTP, then cannot access admin routes (403)
-	setupReq := httptest.NewRequest(http.MethodPost, "/api/auth/totp/enroll/setup", nil)
-	setupReq.AddCookie(aliceCookie)
-	setupRec := httptest.NewRecorder()
-	handler.ServeHTTP(setupRec, setupReq)
-	var setupResp struct {
-		Secret string `json:"secret"`
-	}
-	_ = json.Unmarshal(setupRec.Body.Bytes(), &setupResp)
-	code, _ := totp.GenerateCode(setupResp.Secret, time.Now())
-	vBody, _ := json.Marshal(map[string]string{"code": code})
-	vReq := httptest.NewRequest(http.MethodPost, "/api/auth/totp/enroll/verify", bytes.NewReader(vBody))
-	vReq.Header.Set("Content-Type", "application/json")
-	vReq.AddCookie(aliceCookie)
-	vRec := httptest.NewRecorder()
-	handler.ServeHTTP(vRec, vReq)
-	if vRec.Code != http.StatusOK {
-		t.Fatalf("alice totp enroll verify = %d, want 200: %s", vRec.Code, vRec.Body.String())
-	}
-	if c := findSessionCookie(t, vRec); c != nil {
-		aliceCookie = c
-	}
+	aliceCookie = enrollMemberTOTP(t, handler, aliceCookie)
 
 	adminListReq := httptest.NewRequest(http.MethodGet, "/api/admin/invites", nil)
 	adminListReq.AddCookie(aliceCookie)
@@ -291,24 +278,7 @@ func TestAdminMemberManagement(t *testing.T) {
 	aliceCookie := findSessionCookie(t, accRec)
 
 	// Enroll Alice TOTP
-	sReq := httptest.NewRequest(http.MethodPost, "/api/auth/totp/enroll/setup", nil)
-	sReq.AddCookie(aliceCookie)
-	sRec := httptest.NewRecorder()
-	handler.ServeHTTP(sRec, sReq)
-	var sResp struct {
-		Secret string `json:"secret"`
-	}
-	_ = json.Unmarshal(sRec.Body.Bytes(), &sResp)
-	code, _ := totp.GenerateCode(sResp.Secret, time.Now())
-	vBody, _ := json.Marshal(map[string]string{"code": code})
-	vReq := httptest.NewRequest(http.MethodPost, "/api/auth/totp/enroll/verify", bytes.NewReader(vBody))
-	vReq.Header.Set("Content-Type", "application/json")
-	vReq.AddCookie(aliceCookie)
-	vRec := httptest.NewRecorder()
-	handler.ServeHTTP(vRec, vReq)
-	if c := findSessionCookie(t, vRec); c != nil {
-		aliceCookie = c
-	}
+	aliceCookie = enrollMemberTOTP(t, handler, aliceCookie)
 
 	// 1. List members
 	listReq := httptest.NewRequest(http.MethodGet, "/api/admin/members", nil)
@@ -427,5 +397,63 @@ func TestAdminMemberManagement(t *testing.T) {
 	_ = json.Unmarshal(listRec2.Body.Bytes(), &membersResp)
 	if len(membersResp.Members) != 1 {
 		t.Fatalf("members count after delete = %d, want 1", len(membersResp.Members))
+	}
+}
+
+func TestExpiredInviteRejected(t *testing.T) {
+	handler := setupTestApp(t)
+	adminCookie := loginAndEnrollAdmin(t, handler)
+
+	createReq := httptest.NewRequest(http.MethodPost, "/api/admin/invites", nil)
+	createReq.AddCookie(adminCookie)
+	createRec := httptest.NewRecorder()
+	handler.ServeHTTP(createRec, createReq)
+	if createRec.Code != http.StatusCreated {
+		t.Fatalf("create invite = %d, want 201", createRec.Code)
+	}
+	var created struct {
+		Token  string `json:"token"`
+		Invite struct {
+			ID string `json:"id"`
+		} `json:"invite"`
+	}
+	_ = json.Unmarshal(createRec.Body.Bytes(), &created)
+
+	dbURL := os.Getenv("TEST_DATABASE_URL")
+	if dbURL == "" {
+		dbURL = "postgres://localhost:5432/ollin_test?sslmode=disable"
+	}
+	pool, err := pgxpool.New(context.Background(), dbURL)
+	if err != nil {
+		t.Fatalf("connect test db: %v", err)
+	}
+	defer pool.Close()
+
+	if _, err := pool.Exec(context.Background(), `UPDATE invites SET expires_at = now() - interval '1 hour' WHERE id = $1`, created.Invite.ID); err != nil {
+		t.Fatalf("expire invite: %v", err)
+	}
+
+	getReq := httptest.NewRequest(http.MethodGet, "/api/invites/"+created.Token, nil)
+	getRec := httptest.NewRecorder()
+	handler.ServeHTTP(getRec, getReq)
+	if getRec.Code != http.StatusGone {
+		t.Fatalf("GET expired invite = %d, want 410: %s", getRec.Code, getRec.Body.String())
+	}
+
+	accBody, _ := json.Marshal(map[string]string{"username": "carol", "password": "carol-strong-password"})
+	accReq := httptest.NewRequest(http.MethodPost, "/api/invites/"+created.Token+"/accept", bytes.NewReader(accBody))
+	accReq.Header.Set("Content-Type", "application/json")
+	accRec := httptest.NewRecorder()
+	handler.ServeHTTP(accRec, accReq)
+	if accRec.Code != http.StatusGone {
+		t.Fatalf("accept expired invite = %d, want 410: %s", accRec.Code, accRec.Body.String())
+	}
+
+	revReq := httptest.NewRequest(http.MethodDelete, "/api/admin/invites/"+created.Invite.ID, nil)
+	revReq.AddCookie(adminCookie)
+	revRec := httptest.NewRecorder()
+	handler.ServeHTTP(revRec, revReq)
+	if revRec.Code != http.StatusNotFound {
+		t.Fatalf("revoke expired invite = %d, want 404", revRec.Code)
 	}
 }

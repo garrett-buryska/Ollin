@@ -59,82 +59,81 @@ export function HouseholdAdmin({
     void loadAll();
   }, []);
 
-  async function handleCreateInvite() {
+  async function runAction(errorMessage: string, fn: () => Promise<void>) {
     setError(null);
-    const res = await fetch("/api/admin/invites", {
-      method: "POST",
-      credentials: "same-origin",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ expires_in_hours: 168 }),
-    });
-    if (!res.ok) {
-      setError("Failed to create Invite");
-      return;
+    try {
+      await fn();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : errorMessage);
     }
-    const data = (await res.json()) as { invite_path: string; invite: InviteSummary };
-    setCreatedLink(window.location.origin + data.invite_path);
-    setInvites((prev) => [data.invite, ...prev]);
+  }
+
+  async function handleCreateInvite() {
+    await runAction("Failed to create Invite", async () => {
+      const res = await fetch("/api/admin/invites", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ expires_in_hours: 168 }),
+      });
+      if (!res.ok) throw new Error("Failed to create Invite");
+      const data = (await res.json()) as { invite_path: string; invite: InviteSummary };
+      setCreatedLink(window.location.origin + data.invite_path);
+      setInvites((prev) => [data.invite, ...prev]);
+    });
   }
 
   async function handleRevokeInvite(id: string) {
-    setError(null);
-    const res = await fetch(`/api/admin/invites/${id}`, {
-      method: "DELETE",
-      credentials: "same-origin",
+    await runAction("Failed to revoke Invite", async () => {
+      const res = await fetch(`/api/admin/invites/${id}`, {
+        method: "DELETE",
+        credentials: "same-origin",
+      });
+      if (!res.ok) throw new Error("Failed to revoke Invite");
+      setInvites((prev) => prev.map((inv) => (inv.id === id ? { ...inv, status: "revoked" } : inv)));
     });
-    if (!res.ok) {
-      setError("Failed to revoke Invite");
-      return;
-    }
-    setInvites((prev) => prev.map((inv) => (inv.id === id ? { ...inv, status: "revoked" } : inv)));
   }
 
   async function handleResetAuth(id: string) {
-    setError(null);
-    const res = await fetch(`/api/admin/members/${id}/reset-auth`, {
-      method: "POST",
-      credentials: "same-origin",
+    await runAction("Failed to reset Member 2FA and Passkeys", async () => {
+      const res = await fetch(`/api/admin/members/${id}/reset-auth`, {
+        method: "POST",
+        credentials: "same-origin",
+      });
+      if (!res.ok) throw new Error("Failed to reset Member 2FA and Passkeys");
+      setMembers((prev) =>
+        prev.map((m) => (m.id === id ? { ...m, totp_enrolled: false, passkey_count: 0 } : m)),
+      );
     });
-    if (!res.ok) {
-      setError("Failed to reset Member 2FA and Passkeys");
-      return;
-    }
-    setMembers((prev) =>
-      prev.map((m) => (m.id === id ? { ...m, totp_enrolled: false, passkey_count: 0 } : m)),
-    );
   }
 
   async function handleToggleDisable(m: MemberSummary) {
-    setError(null);
     const action = m.disabled_at ? "enable" : "disable";
-    const res = await fetch(`/api/admin/members/${m.id}/${action}`, {
-      method: "POST",
-      credentials: "same-origin",
+    await runAction(`Failed to ${action} Member`, async () => {
+      const res = await fetch(`/api/admin/members/${m.id}/${action}`, {
+        method: "POST",
+        credentials: "same-origin",
+      });
+      if (!res.ok) throw new Error(`Failed to ${action} Member`);
+      setMembers((prev) =>
+        prev.map((item) =>
+          item.id === m.id
+            ? { ...item, disabled_at: action === "disable" ? new Date().toISOString() : undefined }
+            : item,
+        ),
+      );
     });
-    if (!res.ok) {
-      setError(`Failed to ${action} Member`);
-      return;
-    }
-    setMembers((prev) =>
-      prev.map((item) =>
-        item.id === m.id
-          ? { ...item, disabled_at: action === "disable" ? new Date().toISOString() : undefined }
-          : item,
-      ),
-    );
   }
 
   async function handleRemoveMember(id: string) {
-    setError(null);
-    const res = await fetch(`/api/admin/members/${id}`, {
-      method: "DELETE",
-      credentials: "same-origin",
+    await runAction("Failed to remove Member", async () => {
+      const res = await fetch(`/api/admin/members/${id}`, {
+        method: "DELETE",
+        credentials: "same-origin",
+      });
+      if (!res.ok) throw new Error("Failed to remove Member");
+      setMembers((prev) => prev.filter((m) => m.id !== id));
     });
-    if (!res.ok) {
-      setError("Failed to remove Member");
-      return;
-    }
-    setMembers((prev) => prev.filter((m) => m.id !== id));
   }
 
   return (
