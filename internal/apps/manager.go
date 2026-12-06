@@ -550,7 +550,8 @@ func (m *Manager) UpdateEnv(ctx context.Context, actor Actor, appID string, env 
 	}
 
 	normEnv := normalizeEnv(env)
-	updated, err := m.recreateContainer(ctx, app, normEnv, app.Status == StatusRunning)
+	activeImage := m.captureImmutableImage(ctx, app)
+	updated, err := m.recreateContainer(ctx, app, activeImage, normEnv, app.Status == StatusRunning)
 	if err != nil {
 		return App{}, err
 	}
@@ -585,6 +586,17 @@ func (m *Manager) Update(ctx context.Context, actor Actor, appID string) (App, e
 	}
 
 	previousImage := m.captureImmutableImage(ctx, app)
+	if previousImage != "" {
+		row := m.pool.QueryRow(ctx, `
+			UPDATE installed_apps
+			SET previous_image = $2, updated_at = now()
+			WHERE id = $1
+			RETURNING `+appColumns, app.ID, previousImage)
+		app, err = m.scanApp(row)
+		if err != nil {
+			return App{}, err
+		}
+	}
 
 	if m.docker != nil {
 		if err := m.docker.PullImage(ctx, app.Image); err != nil {
@@ -593,7 +605,7 @@ func (m *Manager) Update(ctx context.Context, actor Actor, appID string) (App, e
 	}
 
 	wasRunning := app.Status == StatusRunning
-	updated, err := m.recreateContainerWithImage(ctx, app, app.Image, app.EnvConfig, wasRunning)
+	updated, err := m.recreateContainer(ctx, app, app.Image, app.EnvConfig, wasRunning)
 	if err == nil && wasRunning && m.docker != nil {
 		err = m.waitForAppHealthy(ctx, updated)
 	}
@@ -601,29 +613,14 @@ func (m *Manager) Update(ctx context.Context, actor Actor, appID string) (App, e
 		restoreTarget := app
 		if updated.ContainerID != "" {
 			restoreTarget.ContainerID = updated.ContainerID
-		} else {
-			// Clear ContainerID if recreateContainer already removed the old container and cleared DB state.
-			if current, getErr := m.getAppByID(context.Background(), app.ID); getErr == nil {
-				restoreTarget.ContainerID = current.ContainerID
-			}
+		} else if current, getErr := m.getAppByID(context.Background(), app.ID); getErr == nil {
+			restoreTarget.ContainerID = current.ContainerID
 		}
-		if _, restoreErr := m.recreateContainerWithImage(context.Background(), restoreTarget, previousImage, app.EnvConfig, wasRunning); restoreErr != nil {
+		if _, restoreErr := m.recreateContainer(context.Background(), restoreTarget, previousImage, app.EnvConfig, wasRunning); restoreErr != nil {
 			return App{}, fmt.Errorf("%w: update failed (%v) and restore failed (%v)", errOrchestration, err, restoreErr)
 		}
+		_, _ = m.pool.Exec(context.Background(), `UPDATE installed_apps SET previous_image = '', updated_at = now() WHERE id = $1`, app.ID)
 		return App{}, fmt.Errorf("%w: update failed (restored previous container): %v", errOrchestration, err)
-	}
-
-	if previousImage != "" {
-		row := m.pool.QueryRow(ctx, `
-			UPDATE installed_apps
-			SET previous_image = $2, updated_at = now()
-			WHERE id = $1
-			RETURNING `+appColumns, updated.ID, previousImage)
-		if saved, err := m.scanApp(row); err == nil {
-			updated = saved
-		} else {
-			return App{}, err
-		}
 	}
 
 	_ = m.audit.Record(ctx, audit.Input{
@@ -654,7 +651,7 @@ func (m *Manager) Rollback(ctx context.Context, actor Actor, appID string) (App,
 	}
 
 	startAfterCreate := app.Status != StatusStopped
-	updated, err := m.recreateContainerWithImage(ctx, app, app.PreviousImage, app.EnvConfig, startAfterCreate)
+	updated, err := m.recreateContainer(ctx, app, app.PreviousImage, app.EnvConfig, startAfterCreate)
 	if err != nil {
 		return App{}, err
 	}
@@ -686,15 +683,23 @@ func (m *Manager) Rollback(ctx context.Context, actor Actor, appID string) (App,
 	return updated, nil
 }
 
+func (m *Manager) ensureContainerRunning(ctx context.Context, containerID string) error {
+	if m.docker == nil || containerID == "" {
+		return nil
+	}
+	status, err := m.docker.InspectContainer(ctx, containerID)
+	if err != nil {
+		return fmt.Errorf("inspect container: %w", err)
+	}
+	if !status.Running && status.State != "" {
+		return fmt.Errorf("container is not running (state=%s, exit_code=%d)", status.State, status.ExitCode)
+	}
+	return nil
+}
+
 func (m *Manager) waitForAppHealthy(ctx context.Context, app App) error {
-	if m.docker != nil && app.ContainerID != "" {
-		status, err := m.docker.InspectContainer(ctx, app.ContainerID)
-		if err != nil {
-			return fmt.Errorf("inspect container: %w", err)
-		}
-		if !status.Running && status.State != "" {
-			return fmt.Errorf("container is not running (state=%s, exit_code=%d)", status.State, status.ExitCode)
-		}
+	if err := m.ensureContainerRunning(ctx, app.ContainerID); err != nil {
+		return err
 	}
 	if app.Healthcheck == "" {
 		return nil
@@ -709,15 +714,17 @@ func (m *Manager) waitForAppHealthy(ctx context.Context, app App) error {
 		interval = 250 * time.Millisecond
 	}
 
-	healthURL := fmt.Sprintf("http://127.0.0.1:%d%s", app.HostPort, app.Healthcheck)
+	healthPath := app.Healthcheck
+	if !strings.HasPrefix(healthPath, "/") {
+		healthPath = "/" + healthPath
+	}
+	healthURL := fmt.Sprintf("http://127.0.0.1:%d%s", app.HostPort, healthPath)
 	deadline := time.Now().Add(timeout)
 	var lastErr error
 
 	for {
-		if m.docker != nil && app.ContainerID != "" {
-			if status, err := m.docker.InspectContainer(ctx, app.ContainerID); err == nil && !status.Running && status.State != "" {
-				return fmt.Errorf("container exited during healthcheck (state=%s, exit_code=%d)", status.State, status.ExitCode)
-			}
+		if err := m.ensureContainerRunning(ctx, app.ContainerID); err != nil {
+			return err
 		}
 
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, healthURL, nil)
@@ -776,11 +783,7 @@ func (m *Manager) captureImmutableImage(ctx context.Context, app App) string {
 	return app.Image
 }
 
-func (m *Manager) recreateContainer(ctx context.Context, app App, env map[string]string, startAfterCreate bool) (App, error) {
-	return m.recreateContainerWithImage(ctx, app, app.Image, env, startAfterCreate)
-}
-
-func (m *Manager) recreateContainerWithImage(ctx context.Context, app App, image string, env map[string]string, startAfterCreate bool) (App, error) {
+func (m *Manager) recreateContainer(ctx context.Context, app App, image string, env map[string]string, startAfterCreate bool) (App, error) {
 	if image == "" {
 		image = app.Image
 	}
@@ -849,6 +852,11 @@ func (m *Manager) recreateContainerWithImage(ctx context.Context, app App, image
 		targetStatus = StatusRunning
 		if m.caddy != nil {
 			if err := m.caddy.UpsertAppRoute(ctx, m.appRoute(app.Subdomain, app.HostPort, app.AuthMode)); err != nil {
+				if m.docker != nil && newContainerID != "" {
+					_ = m.docker.StopContainer(context.Background(), newContainerID)
+					_ = m.docker.RemoveContainer(context.Background(), newContainerID)
+				}
+				clearStaleContainer()
 				return App{}, fmt.Errorf("%w: sync caddy route: %v", errOrchestration, err)
 			}
 		}

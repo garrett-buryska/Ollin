@@ -1054,8 +1054,8 @@ func findContainerEnv(spec apps.ContainerSpec, key string) string {
 	return ""
 }
 
-func TestAppUpdateCapturesPreviousImageBeforePull(t *testing.T) {
-	docker := &fakeDockerClient{
+func newPreUpdateNotesDocker() *fakeDockerClient {
+	return &fakeDockerClient{
 		inspectStatus: apps.ContainerStatus{
 			Image:   "sha256:pre-update-id",
 			State:   "running",
@@ -1066,16 +1066,11 @@ func TestAppUpdateCapturesPreviousImageBeforePull(t *testing.T) {
 			RepoDigests: []string{"ollin/notes@sha256:pre-update-digest"},
 		},
 	}
-	caddy := &fakeCaddyClient{}
-	handler, pool, _ := setupTestAppsServer(t, docker, caddy)
+}
 
-	_, _, adminCookie := enrollAdminTOTP(t, handler)
-	attachRec := postJSONWithCookie(t, handler, "/api/admin/apps", map[string]any{
-		"name":           "Notes",
-		"subdomain":      "notes",
-		"image":          "ollin/notes:latest",
-		"container_port": 3000,
-	}, adminCookie)
+func attachTestNotesApp(t *testing.T, handler http.Handler, adminCookie *http.Cookie, payload map[string]any) apps.App {
+	t.Helper()
+	attachRec := postJSONWithCookie(t, handler, "/api/admin/apps", payload, adminCookie)
 	if attachRec.Code != http.StatusCreated {
 		t.Fatalf("attach status = %d, body = %s", attachRec.Code, attachRec.Body.String())
 	}
@@ -1083,9 +1078,24 @@ func TestAppUpdateCapturesPreviousImageBeforePull(t *testing.T) {
 		App apps.App `json:"app"`
 	}
 	_ = json.Unmarshal(attachRec.Body.Bytes(), &attached)
+	return attached.App
+}
+
+func TestAppUpdateCapturesPreviousImageBeforePull(t *testing.T) {
+	docker := newPreUpdateNotesDocker()
+	caddy := &fakeCaddyClient{}
+	handler, pool, _ := setupTestAppsServer(t, docker, caddy)
+
+	_, _, adminCookie := enrollAdminTOTP(t, handler)
+	attachedApp := attachTestNotesApp(t, handler, adminCookie, map[string]any{
+		"name":           "Notes",
+		"subdomain":      "notes",
+		"image":          "ollin/notes:latest",
+		"container_port": 3000,
+	})
 
 	docker.ops = nil
-	updateRec := postJSONWithCookie(t, handler, "/api/admin/apps/"+attached.App.ID+"/update", nil, adminCookie)
+	updateRec := postJSONWithCookie(t, handler, "/api/admin/apps/"+attachedApp.ID+"/update", nil, adminCookie)
 	if updateRec.Code != http.StatusOK {
 		t.Fatalf("update status = %d, body = %s", updateRec.Code, updateRec.Body.String())
 	}
@@ -1098,7 +1108,7 @@ func TestAppUpdateCapturesPreviousImageBeforePull(t *testing.T) {
 	}
 
 	var dbPrev string
-	if err := pool.QueryRow(context.Background(), `SELECT previous_image FROM installed_apps WHERE id = $1`, attached.App.ID).Scan(&dbPrev); err != nil {
+	if err := pool.QueryRow(context.Background(), `SELECT previous_image FROM installed_apps WHERE id = $1`, attachedApp.ID).Scan(&dbPrev); err != nil {
 		t.Fatalf("query previous_image: %v", err)
 	}
 	if dbPrev != "ollin/notes@sha256:pre-update-digest" {
@@ -1126,36 +1136,19 @@ func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) {
 }
 
 func TestAppUpdateRestoresPreviousContainerOnStartFailure(t *testing.T) {
-	docker := &fakeDockerClient{
-		inspectStatus: apps.ContainerStatus{
-			Image:   "sha256:pre-update-id",
-			State:   "running",
-			Running: true,
-		},
-		inspectImage: apps.ImageInfo{
-			ID:          "sha256:pre-update-id",
-			RepoDigests: []string{"ollin/notes@sha256:pre-update-digest"},
-		},
-	}
+	docker := newPreUpdateNotesDocker()
 	caddy := &fakeCaddyClient{}
 	handler, _, _ := setupTestAppsServer(t, docker, caddy)
 	_, _, adminCookie := enrollAdminTOTP(t, handler)
 
-	attachRec := postJSONWithCookie(t, handler, "/api/admin/apps", map[string]any{
+	attachedApp := attachTestNotesApp(t, handler, adminCookie, map[string]any{
 		"name":           "Notes",
 		"subdomain":      "notes",
 		"image":          "ollin/notes:latest",
 		"container_port": 3000,
 		"database":       "postgres",
 		"volumes":        []string{"notes_data:/data"},
-	}, adminCookie)
-	if attachRec.Code != http.StatusCreated {
-		t.Fatalf("attach status = %d, body = %s", attachRec.Code, attachRec.Body.String())
-	}
-	var attached struct {
-		App apps.App `json:"app"`
-	}
-	_ = json.Unmarshal(attachRec.Body.Bytes(), &attached)
+	})
 
 	dbURL := findContainerEnv(docker.createdSpecs[0], "DATABASE_URL")
 	notesPool, err := pgxpool.New(context.Background(), dbURL)
@@ -1172,7 +1165,7 @@ func TestAppUpdateRestoresPreviousContainerOnStartFailure(t *testing.T) {
 	docker.startErrs = []error{errors.New("boom on new container start"), nil}
 	caddy.upserted = nil
 
-	updateRec := postJSONWithCookie(t, handler, "/api/admin/apps/"+attached.App.ID+"/update", nil, adminCookie)
+	updateRec := postJSONWithCookie(t, handler, "/api/admin/apps/"+attachedApp.ID+"/update", nil, adminCookie)
 	if updateRec.Code != http.StatusBadGateway {
 		t.Fatalf("update status = %d, want 502; body = %s", updateRec.Code, updateRec.Body.String())
 	}
@@ -1219,17 +1212,7 @@ func TestAppUpdateRestoresPreviousContainerOnStartFailure(t *testing.T) {
 }
 
 func TestAppUpdateRestoresPreviousContainerOnHealthcheckFailure(t *testing.T) {
-	docker := &fakeDockerClient{
-		inspectStatus: apps.ContainerStatus{
-			Image:   "sha256:pre-update-id",
-			State:   "running",
-			Running: true,
-		},
-		inspectImage: apps.ImageInfo{
-			ID:          "sha256:pre-update-id",
-			RepoDigests: []string{"ollin/notes@sha256:pre-update-digest"},
-		},
-	}
+	docker := newPreUpdateNotesDocker()
 	caddy := &fakeCaddyClient{}
 	handler, pool, mgr := setupTestAppsServer(t, docker, caddy)
 	mgr.HealthcheckTimeout = 40 * time.Millisecond
@@ -1243,25 +1226,18 @@ func TestAppUpdateRestoresPreviousContainerOnHealthcheckFailure(t *testing.T) {
 	}
 	_, _, adminCookie := enrollAdminTOTP(t, handler)
 
-	attachRec := postJSONWithCookie(t, handler, "/api/admin/apps", map[string]any{
+	attachedApp := attachTestNotesApp(t, handler, adminCookie, map[string]any{
 		"name":           "Notes",
 		"subdomain":      "notes",
 		"image":          "ollin/notes:latest",
 		"container_port": 3000,
-	}, adminCookie)
-	if attachRec.Code != http.StatusCreated {
-		t.Fatalf("attach status = %d, body = %s", attachRec.Code, attachRec.Body.String())
-	}
-	var attached struct {
-		App apps.App `json:"app"`
-	}
-	_ = json.Unmarshal(attachRec.Body.Bytes(), &attached)
+	})
 
-	if _, err := pool.Exec(context.Background(), `UPDATE installed_apps SET healthcheck = '/healthz' WHERE id = $1`, attached.App.ID); err != nil {
+	if _, err := pool.Exec(context.Background(), `UPDATE installed_apps SET healthcheck = '/healthz' WHERE id = $1`, attachedApp.ID); err != nil {
 		t.Fatalf("set healthcheck: %v", err)
 	}
 
-	updateRec := postJSONWithCookie(t, handler, "/api/admin/apps/"+attached.App.ID+"/update", nil, adminCookie)
+	updateRec := postJSONWithCookie(t, handler, "/api/admin/apps/"+attachedApp.ID+"/update", nil, adminCookie)
 	if updateRec.Code != http.StatusBadGateway {
 		t.Fatalf("update status = %d, want 502; body = %s", updateRec.Code, updateRec.Body.String())
 	}
@@ -1275,42 +1251,25 @@ func TestAppUpdateRestoresPreviousContainerOnHealthcheckFailure(t *testing.T) {
 }
 
 func TestAppRollbackRevertsContainerReconcilesAndAudits(t *testing.T) {
-	docker := &fakeDockerClient{
-		inspectStatus: apps.ContainerStatus{
-			Image:   "sha256:pre-update-id",
-			State:   "running",
-			Running: true,
-		},
-		inspectImage: apps.ImageInfo{
-			ID:          "sha256:pre-update-id",
-			RepoDigests: []string{"ollin/notes@sha256:pre-update-digest"},
-		},
-	}
+	docker := newPreUpdateNotesDocker()
 	caddy := &fakeCaddyClient{}
 	handler, _, _ := setupTestAppsServer(t, docker, caddy)
 	_, _, adminCookie := enrollAdminTOTP(t, handler)
 
-	attachRec := postJSONWithCookie(t, handler, "/api/admin/apps", map[string]any{
+	attachedApp := attachTestNotesApp(t, handler, adminCookie, map[string]any{
 		"name":           "Notes",
 		"subdomain":      "notes",
 		"image":          "ollin/notes:latest",
 		"container_port": 3000,
-	}, adminCookie)
-	if attachRec.Code != http.StatusCreated {
-		t.Fatalf("attach status = %d, body = %s", attachRec.Code, attachRec.Body.String())
-	}
-	var attached struct {
-		App apps.App `json:"app"`
-	}
-	_ = json.Unmarshal(attachRec.Body.Bytes(), &attached)
+	})
 
 	// Rolling back before any update should fail with 409 Conflict.
-	noPrevRec := postJSONWithCookie(t, handler, "/api/admin/apps/"+attached.App.ID+"/rollback", nil, adminCookie)
+	noPrevRec := postJSONWithCookie(t, handler, "/api/admin/apps/"+attachedApp.ID+"/rollback", nil, adminCookie)
 	if noPrevRec.Code != http.StatusConflict {
 		t.Fatalf("rollback without previous_image status = %d, want 409; body = %s", noPrevRec.Code, noPrevRec.Body.String())
 	}
 
-	updateRec := postJSONWithCookie(t, handler, "/api/admin/apps/"+attached.App.ID+"/update", nil, adminCookie)
+	updateRec := postJSONWithCookie(t, handler, "/api/admin/apps/"+attachedApp.ID+"/update", nil, adminCookie)
 	if updateRec.Code != http.StatusOK {
 		t.Fatalf("update status = %d, body = %s", updateRec.Code, updateRec.Body.String())
 	}
@@ -1318,7 +1277,7 @@ func TestAppRollbackRevertsContainerReconcilesAndAudits(t *testing.T) {
 	docker.createdSpecs = nil
 	caddy.upserted = nil
 
-	rollbackRec := postJSONWithCookie(t, handler, "/api/admin/apps/"+attached.App.ID+"/rollback", nil, adminCookie)
+	rollbackRec := postJSONWithCookie(t, handler, "/api/admin/apps/"+attachedApp.ID+"/rollback", nil, adminCookie)
 	if rollbackRec.Code != http.StatusOK {
 		t.Fatalf("rollback status = %d, body = %s", rollbackRec.Code, rollbackRec.Body.String())
 	}
