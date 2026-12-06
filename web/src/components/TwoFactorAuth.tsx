@@ -1,4 +1,5 @@
 import { FormEvent, useEffect, useState } from "react";
+import { PasskeySettingsCard } from "./PasskeySettings";
 
 export interface Member {
   id: string;
@@ -363,6 +364,8 @@ export function SecuritySettingsView({ onBack }: { onBack: () => void }) {
           Back to Home
         </button>
       </div>
+
+      <PasskeySettingsCard />
 
       <section className="rounded-2xl border border-stone-200 bg-white p-6 shadow-sm">
         {recoveryCodes ? (

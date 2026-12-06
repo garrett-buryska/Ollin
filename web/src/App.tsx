@@ -1,4 +1,5 @@
 import { FormEvent, useEffect, useState } from "react";
+import { loginWithPasskey } from "./lib/webauthn";
 import {
   AuthStatus,
   Member,
@@ -16,6 +17,7 @@ export default function App() {
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [passkeySubmitting, setPasskeySubmitting] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -64,6 +66,22 @@ export default function App() {
       setError("Unable to reach server");
     } finally {
       setSubmitting(false);
+    }
+  }
+
+  async function handlePasskeyLogin() {
+    setError(null);
+    setPasskeySubmitting(true);
+    try {
+      const data = await loginWithPasskey();
+      setMember(data.member);
+      setAuthStatus(data.status ?? "authenticated");
+      setView("home");
+      setPassword("");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Passkey sign in failed");
+    } finally {
+      setPasskeySubmitting(false);
     }
   }
 
@@ -135,12 +153,27 @@ export default function App() {
 
             <button
               type="submit"
-              disabled={submitting}
+              disabled={submitting || passkeySubmitting}
               className="w-full rounded-lg bg-stone-900 px-4 py-2 text-sm font-medium text-white hover:bg-stone-800 disabled:opacity-50"
             >
               {submitting ? "Signing in…" : "Sign in"}
             </button>
           </form>
+
+          <div className="mt-4 flex items-center gap-3">
+            <div className="h-px flex-1 bg-stone-200" />
+            <span className="text-xs text-stone-400">or</span>
+            <div className="h-px flex-1 bg-stone-200" />
+          </div>
+
+          <button
+            type="button"
+            onClick={handlePasskeyLogin}
+            disabled={submitting || passkeySubmitting}
+            className="mt-4 w-full rounded-lg border border-stone-300 bg-white px-4 py-2 text-sm font-medium text-stone-700 hover:bg-stone-50 disabled:opacity-50"
+          >
+            {passkeySubmitting ? "Waiting for Passkey…" : "Sign in with Passkey"}
+          </button>
         </section>
       </main>
     );

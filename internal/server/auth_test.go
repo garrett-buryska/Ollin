@@ -67,7 +67,7 @@ func setupTestApp(t *testing.T, cfgOverrides ...func(*config.Config)) http.Handl
 		t.Fatalf("migrate test db: %v", err)
 	}
 
-	if _, err := pool.Exec(ctx, "TRUNCATE TABLE sessions, members RESTART IDENTITY CASCADE"); err != nil {
+	if _, err := pool.Exec(ctx, "TRUNCATE TABLE webauthn_challenges, sessions, members RESTART IDENTITY CASCADE"); err != nil {
 		t.Fatalf("truncate tables: %v", err)
 	}
 

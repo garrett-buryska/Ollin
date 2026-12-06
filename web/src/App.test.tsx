@@ -29,7 +29,7 @@ describe("Ollin Auth & Home Shell", () => {
 
     const usernameInput = await screen.findByLabelText(/username/i);
     const passwordInput = screen.getByLabelText(/password/i);
-    const submitButton = screen.getByRole("button", { name: /sign in/i });
+    const submitButton = screen.getByRole("button", { name: /^sign in$/i });
 
     await user.type(usernameInput, "admin");
     await user.type(passwordInput, "secret-pass");
@@ -60,7 +60,7 @@ describe("Ollin Auth & Home Shell", () => {
 
     await user.type(await screen.findByLabelText(/username/i), "admin");
     await user.type(screen.getByLabelText(/password/i), "wrong");
-    await user.click(screen.getByRole("button", { name: /sign in/i }));
+    await user.click(screen.getByRole("button", { name: /^sign in$/i }));
 
     expect(await screen.findByRole("alert")).toHaveTextContent(/invalid credentials/i);
   });
@@ -88,7 +88,7 @@ describe("Ollin Auth & Home Shell", () => {
 
     await user.click(screen.getByRole("button", { name: /sign out/i }));
 
-    expect(await screen.findByRole("button", { name: /sign in/i })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: /^sign in$/i })).toBeInTheDocument();
     expect(fetchMock).toHaveBeenCalledWith(
       "/api/auth/logout",
       expect.objectContaining({
@@ -144,7 +144,7 @@ describe("Ollin Auth & Home Shell", () => {
 
     await user.type(await screen.findByLabelText(/username/i), "admin");
     await user.type(screen.getByLabelText(/password/i), "secret-pass");
-    await user.click(screen.getByRole("button", { name: /sign in/i }));
+    await user.click(screen.getByRole("button", { name: /^sign in$/i }));
 
     // Enrollment screen shows offline QR code and manual secret.
     const qrImg = await screen.findByAltText(/totp qr code/i);
@@ -203,7 +203,7 @@ describe("Ollin Auth & Home Shell", () => {
 
     await user.type(await screen.findByLabelText(/username/i), "admin");
     await user.type(screen.getByLabelText(/password/i), "secret-pass");
-    await user.click(screen.getByRole("button", { name: /sign in/i }));
+    await user.click(screen.getByRole("button", { name: /^sign in$/i }));
 
     const codeInput = await screen.findByLabelText(/verification or backup code/i);
     await user.type(codeInput, "BAD-CODE");
@@ -230,6 +230,8 @@ describe("Ollin Auth & Home Shell", () => {
           { status: 200 },
         ),
       )
+      // GET /api/auth/passkeys when Security settings opens -> 200
+      .mockResolvedValueOnce(new Response(JSON.stringify({ passkeys: [] }), { status: 200 }))
       // POST /api/auth/totp/rotate/setup -> 200
       .mockResolvedValueOnce(
         new Response(
@@ -270,5 +272,143 @@ describe("Ollin Auth & Home Shell", () => {
 
     expect(await screen.findByText("NEW11-11111")).toBeInTheDocument();
     expect(screen.getByText("NEW22-22222")).toBeInTheDocument();
+  });
+
+  it("signs in passwordlessly with a Passkey from the login screen", async () => {
+    const fetchMock = vi
+      .fn()
+      // Initial /api/auth/me -> 401
+      .mockResolvedValueOnce(new Response(JSON.stringify({ error: "unauthenticated" }), { status: 401 }))
+      // POST /api/auth/passkeys/login/begin -> 200
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            challenge_id: "ch-login-1",
+            publicKey: {
+              challenge: "Y2hhbGxlbmdl",
+              rpId: "localhost",
+            },
+          }),
+          { status: 200 },
+        ),
+      )
+      // POST /api/auth/passkeys/login/finish -> 200
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            status: "authenticated",
+            member: { id: "m-1", username: "admin", role: "admin" },
+          }),
+          { status: 200 },
+        ),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const getMock = vi.fn().mockResolvedValueOnce({
+      id: "Y3JlZC0x",
+      rawId: new Uint8Array([1, 2, 3]).buffer,
+      type: "public-key",
+      response: {
+        clientDataJSON: new Uint8Array([4, 5, 6]).buffer,
+        authenticatorData: new Uint8Array([7, 8, 9]).buffer,
+        signature: new Uint8Array([10, 11, 12]).buffer,
+        userHandle: new Uint8Array([13, 14]).buffer,
+      },
+    });
+    Object.defineProperty(navigator, "credentials", {
+      configurable: true,
+      value: { get: getMock, create: vi.fn() },
+    });
+
+    const user = userEvent.setup();
+    render(<App />);
+
+    const passkeyButton = await screen.findByRole("button", { name: /sign in with passkey/i });
+    await user.click(passkeyButton);
+
+    expect(await screen.findByText(/welcome, admin/i)).toBeInTheDocument();
+    expect(getMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/auth/passkeys/login/finish",
+      expect.objectContaining({ method: "POST", credentials: "same-origin" }),
+    );
+  });
+
+  it("registers, lists, and deletes a Passkey in Security settings", async () => {
+    const fetchMock = vi
+      .fn()
+      // Initial /api/auth/me -> authenticated
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            status: "authenticated",
+            member: { id: "m-1", username: "admin", role: "admin" },
+          }),
+          { status: 200 },
+        ),
+      )
+      // Initial GET /api/auth/passkeys -> empty
+      .mockResolvedValueOnce(new Response(JSON.stringify({ passkeys: [] }), { status: 200 }))
+      // POST /api/auth/passkeys/register/begin -> 200
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            challenge_id: "ch-reg-1",
+            publicKey: {
+              challenge: "Y2hhbGxlbmdl",
+              rp: { id: "localhost", name: "Ollin" },
+              user: { id: "bS0x", name: "admin", displayName: "admin" },
+              pubKeyCredParams: [{ type: "public-key", alg: -7 }],
+            },
+          }),
+          { status: 200 },
+        ),
+      )
+      // POST /api/auth/passkeys/register/finish -> 201
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            id: "pk-1",
+            label: "MacBook Touch ID",
+            created_at: "2026-12-05T19:00:00Z",
+          }),
+          { status: 201 },
+        ),
+      )
+      // DELETE /api/auth/passkeys/pk-1 -> 204
+      .mockResolvedValueOnce(new Response(null, { status: 204 }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const createMock = vi.fn().mockResolvedValueOnce({
+      id: "Y3JlZC0x",
+      rawId: new Uint8Array([1, 2, 3]).buffer,
+      type: "public-key",
+      response: {
+        clientDataJSON: new Uint8Array([4, 5, 6]).buffer,
+        attestationObject: new Uint8Array([7, 8, 9]).buffer,
+        getTransports: () => ["internal"],
+      },
+    });
+    Object.defineProperty(navigator, "credentials", {
+      configurable: true,
+      value: { create: createMock, get: vi.fn() },
+    });
+
+    const user = userEvent.setup();
+    render(<App />);
+
+    expect(await screen.findByText(/welcome, admin/i)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /security settings/i }));
+
+    await user.type(await screen.findByLabelText(/passkey label/i), "MacBook Touch ID");
+    await user.click(screen.getByRole("button", { name: /add passkey/i }));
+
+    expect(await screen.findByText("MacBook Touch ID")).toBeInTheDocument();
+    expect(createMock).toHaveBeenCalledTimes(1);
+
+    await user.click(screen.getByRole("button", { name: /remove/i }));
+    await waitFor(() => {
+      expect(screen.queryByText("MacBook Touch ID")).not.toBeInTheDocument();
+    });
   });
 });

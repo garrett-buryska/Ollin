@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"net/url"
 	"os"
 	"strings"
 
@@ -13,6 +14,7 @@ type Config struct {
 	Addr          string
 	DatabaseURL   string
 	Origin        string
+	RPID          string
 	TrustProxy    bool
 	AdminUsername string
 	AdminPassword string
@@ -22,10 +24,12 @@ type Config struct {
 func Load() (Config, error) {
 	_ = godotenv.Load()
 
+	origin := envOrDefault("ORIGIN", "http://localhost:8080")
 	cfg := Config{
 		Addr:          envOrDefault("ADDR", ":8080"),
 		DatabaseURL:   os.Getenv("DATABASE_URL"),
-		Origin:        envOrDefault("ORIGIN", "http://localhost:8080"),
+		Origin:        origin,
+		RPID:          envOrDefault("RP_ID", defaultRPID(origin)),
 		TrustProxy:    strings.EqualFold(os.Getenv("TRUST_PROXY"), "true"),
 		AdminUsername: os.Getenv("ADMIN_USERNAME"),
 		AdminPassword: os.Getenv("ADMIN_PASSWORD"),
@@ -36,6 +40,14 @@ func Load() (Config, error) {
 	}
 
 	return cfg, nil
+}
+
+func defaultRPID(origin string) string {
+	u, err := url.Parse(origin)
+	if err == nil && u.Hostname() != "" {
+		return u.Hostname()
+	}
+	return "localhost"
 }
 
 func envOrDefault(key, fallback string) string {
