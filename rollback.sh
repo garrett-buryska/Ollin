@@ -122,11 +122,29 @@ for a in apps:
     local env_line bind_line
     while IFS= read -r env_line; do
       [[ -n "$env_line" ]] && run_args+=(-e "$env_line")
-    done < <(docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$cname" 2>/dev/null || true)
+    done < <(python3 -c '
+import json, sys
+slug = sys.argv[2]
+with open(sys.argv[1]) as f:
+    for a in json.load(f).get("apps", []):
+        if a.get("slug") == slug:
+            for item in a.get("env", []):
+                print(item)
+            break
+' "$manifest" "$slug")
 
     while IFS= read -r bind_line; do
       [[ -n "$bind_line" ]] && run_args+=(-v "$bind_line")
-    done < <(docker inspect --format '{{range .HostConfig.Binds}}{{println .}}{{end}}' "$cname" 2>/dev/null || true)
+    done < <(python3 -c '
+import json, sys
+slug = sys.argv[2]
+with open(sys.argv[1]) as f:
+    for a in json.load(f).get("apps", []):
+        if a.get("slug") == slug:
+            for item in a.get("binds", []):
+                print(item)
+            break
+' "$manifest" "$slug")
 
     docker rm -f "$cname" >/dev/null 2>&1 || true
     local new_cid

@@ -376,6 +376,12 @@ if [[ "\${1:-}" == "inspect" ]]; then
     "core-cid-1:{{.Config.Image}}") echo "ghcr.io/garrett-buryska/ollin:latest" ;;
     "app-cid-1:{{.Image}}"|"ollin-app-notes:{{.Image}}") echo "sha256:notes-old-id" ;;
     "app-cid-1:{{.Config.Image}}"|"ollin-app-notes:{{.Config.Image}}") echo "ghcr.io/garrett-buryska/ollin-notes:latest" ;;
+    "app-cid-1:{{range .Config.Env}}{{println .}}{{end}}"|"ollin-app-notes:{{range .Config.Env}}{{println .}}{{end}}")
+      printf 'DATABASE_URL=postgres://ollin_app_notes:pw@host.docker.internal:5432/ollin_app_notes\nOLLIN_APP_TOKEN=tok-123\n'
+      ;;
+    "app-cid-1:{{range .HostConfig.Binds}}{{println .}}{{end}}"|"ollin-app-notes:{{range .HostConfig.Binds}}{{println .}}{{end}}")
+      printf '/opt/ollin/data/notes:/data\n'
+      ;;
     *) echo "" ;;
   esac
   exit 0
@@ -598,6 +604,8 @@ STUB
   assert_contains "$log_content" "up -d --no-build --pull never ollin" "should revert ollin core container"
   assert_contains "$log_content" "docker rm -f ollin-app-notes" "should remove updated app container"
   assert_contains "$log_content" "ghcr.io/garrett-buryska/ollin-notes@sha256:notesolddigest" "should recreate app container with recorded pre-update digest"
+  assert_contains "$log_content" "OLLIN_APP_TOKEN=tok-123" "should restore app env from manifest.json"
+  assert_contains "$log_content" "/opt/ollin/data/notes:/data" "should restore app binds from manifest.json"
 }
 
 test_rollback_missing_snapshot_exits_nonzero() {

@@ -44,6 +44,25 @@ inspect_image_digest() {
   docker image inspect --format '{{index .RepoDigests 0}}' "$image_id" 2>/dev/null || true
 }
 
+json_array_from_lines() {
+  local out="" line item
+  while IFS= read -r line; do
+    [[ -z "$line" ]] && continue
+    item=$(printf '"%s"' "$(json_escape "$line")")
+    if [[ -n "$out" ]]; then
+      out="${out},${item}"
+    else
+      out="${item}"
+    fi
+  done
+  printf '%s' "$out"
+}
+
+update_core() {
+  log "Updating Ollin Core..."
+  dc pull ollin && dc up -d ollin
+}
+
 main() {
   if [[ $# -gt 1 ]]; then
     die "Usage: $0 [all|core|<app-slug>]"
@@ -129,8 +148,11 @@ main() {
         app_image_id="$(docker inspect --format '{{.Image}}' "$cname" 2>/dev/null || true)"
       fi
       app_digest="$(inspect_image_digest "$app_image_id")"
+      local app_env_json="" app_binds_json=""
+      app_env_json="$(docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$inspect_target" 2>/dev/null | json_array_from_lines || true)"
+      app_binds_json="$(docker inspect --format '{{range .HostConfig.Binds}}{{println .}}{{end}}' "$inspect_target" 2>/dev/null | json_array_from_lines || true)"
       local entry
-      entry=$(printf '{"slug":"%s","subdomain":"%s","container_name":"%s","container_id":"%s","image":"%s","image_id":"%s","digest":"%s","host_port":%s,"container_port":%s}' \
+      entry=$(printf '{"slug":"%s","subdomain":"%s","container_name":"%s","container_id":"%s","image":"%s","image_id":"%s","digest":"%s","host_port":%s,"container_port":%s,"env":[%s],"binds":[%s]}' \
         "$(json_escape "$slug")" \
         "$(json_escape "$subdomain")" \
         "$(json_escape "$cname")" \
@@ -139,7 +161,9 @@ main() {
         "$(json_escape "$app_image_id")" \
         "$(json_escape "$app_digest")" \
         "${host_port:-0}" \
-        "${container_port:-0}")
+        "${container_port:-0}" \
+        "$app_env_json" \
+        "$app_binds_json")
       if [[ -n "$apps_json" ]]; then
         apps_json="${apps_json},${entry}"
       else
@@ -193,8 +217,7 @@ EOF
   local update_failed=0
   case "$target" in
     all)
-      log "Updating Ollin Core..."
-      if ! dc pull ollin || ! dc up -d ollin; then
+      if ! update_core; then
         update_failed=1
       else
         log "Updating all attached Apps..."
@@ -204,8 +227,7 @@ EOF
       fi
       ;;
     core)
-      log "Updating Ollin Core..."
-      if ! dc pull ollin || ! dc up -d ollin; then
+      if ! update_core; then
         update_failed=1
       fi
       ;;
