@@ -640,15 +640,23 @@ func (m *Manager) Update(ctx context.Context, actor Actor, appID string) (App, e
 	return updated, nil
 }
 
+// UpdateOutcome represents the per-App result status of UpdateAll.
+type UpdateOutcome string
+
+const (
+	UpdateOutcomeSucceeded UpdateOutcome = "succeeded"
+	UpdateOutcomeFailed    UpdateOutcome = "failed"
+)
+
 // UpdateAppResult captures the outcome of updating a single App during UpdateAll.
 type UpdateAppResult struct {
-	AppID     string `json:"app_id"`
-	Slug      string `json:"slug"`
-	Name      string `json:"name"`
-	Subdomain string `json:"subdomain"`
-	Image     string `json:"image"`
-	Status    string `json:"status"`
-	Error     string `json:"error,omitempty"`
+	AppID     string        `json:"app_id"`
+	Slug      string        `json:"slug"`
+	Name      string        `json:"name"`
+	Subdomain string        `json:"subdomain"`
+	Image     string        `json:"image"`
+	Status    UpdateOutcome `json:"status"`
+	Error     string        `json:"error,omitempty"`
 }
 
 // UpdateAllSummary summarizes per-App outcomes for UpdateAll.
@@ -693,12 +701,12 @@ func (m *Manager) UpdateAll(ctx context.Context, actor Actor, slug string) (Upda
 			Image:     app.Image,
 		}
 		if _, err := m.Update(ctx, actor, app.ID); err != nil {
-			res.Status = "failed"
+			res.Status = UpdateOutcomeFailed
 			res.Error = err.Error()
 			summary.Failed = append(summary.Failed, res)
 			continue
 		}
-		res.Status = "succeeded"
+		res.Status = UpdateOutcomeSucceeded
 		summary.Succeeded = append(summary.Succeeded, res)
 	}
 	return summary, nil
