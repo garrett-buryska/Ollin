@@ -25,6 +25,8 @@ type Config struct {
 	AdminUsername      string
 	AdminPassword      string
 	AuditRetentionDays int
+	DockerSocket       string
+	CaddyAdminURL      string
 }
 
 // Load reads configuration from .env (if present) and environment variables.
@@ -64,6 +66,8 @@ func Load() (Config, error) {
 		AdminUsername:      os.Getenv("ADMIN_USERNAME"),
 		AdminPassword:      os.Getenv("ADMIN_PASSWORD"),
 		AuditRetentionDays: retentionDays,
+		DockerSocket:       envOrDefault("DOCKER_SOCKET", "/var/run/docker.sock"),
+		CaddyAdminURL:      strings.TrimRight(envOrDefault("CADDY_ADMIN_URL", "http://host.docker.internal:2019"), "/"),
 	}
 
 	if cfg.DatabaseURL == "" {
@@ -71,6 +75,35 @@ func Load() (Config, error) {
 	}
 
 	return cfg, nil
+}
+
+// AppOrigin returns the public origin URL for an attached App subdomain.
+func (c Config) AppOrigin(subdomain string, hostPort int) string {
+	d := normalizeDomain(c.Domain)
+	sub := strings.ToLower(strings.TrimSpace(subdomain))
+	if d != "" && sub != "" {
+		if d == "localhost" {
+			return fmt.Sprintf("http://%s.%s:%s", sub, d, portFromAddr(c.Addr))
+		}
+		return fmt.Sprintf("https://%s.%s", sub, d)
+	}
+	if hostPort > 0 {
+		return fmt.Sprintf("http://127.0.0.1:%d", hostPort)
+	}
+	return c.OllinOrigin()
+}
+
+// AppHost returns the hostname (<subdomain>.<domain>) for Caddy routing.
+func (c Config) AppHost(subdomain string) string {
+	d := normalizeDomain(c.Domain)
+	sub := strings.ToLower(strings.TrimSpace(subdomain))
+	if d == "" {
+		d = "localhost"
+	}
+	if sub == "" {
+		return d
+	}
+	return sub + "." + d
 }
 
 // OllinOrigin returns the primary Ollin app origin ("https://ollin.<domain>" or

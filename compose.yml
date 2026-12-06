@@ -23,6 +23,10 @@ services:
         condition: service_healthy
     ports:
       - "127.0.0.1:8080:8080"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
     environment:
       ADDR: ":8080"
       DOMAIN: ${DOMAIN:-}
@@ -33,6 +37,8 @@ services:
       ADMIN_USERNAME: ${ADMIN_USERNAME:-admin}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
       AUDIT_RETENTION_DAYS: ${AUDIT_RETENTION_DAYS:-90}
+      DOCKER_SOCKET: ${DOCKER_SOCKET:-/var/run/docker.sock}
+      CADDY_ADMIN_URL: ${CADDY_ADMIN_URL:-http://host.docker.internal:2019}
 
 volumes:
   postgres_data:

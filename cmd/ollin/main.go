@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/garrett-buryska/ollin/internal/apps"
 	"github.com/garrett-buryska/ollin/internal/audit"
 	"github.com/garrett-buryska/ollin/internal/config"
 	"github.com/garrett-buryska/ollin/internal/db"
@@ -84,9 +85,19 @@ func run(ctx context.Context, args []string, stdout io.Writer) error {
 		}()
 	}
 
+	appsMgr := apps.NewManager(
+		pool,
+		cfg,
+		apps.NewHTTPDockerClient(cfg.DockerSocket),
+		apps.NewHTTPCaddyClient(cfg.CaddyAdminURL, "127.0.0.1:8080"),
+	)
+	if err := appsMgr.ReconcileRoutes(ctx); err != nil {
+		log.Printf("app route reconciliation warning: %v", err)
+	}
+
 	srv := &http.Server{
 		Addr:              cfg.Addr,
-		Handler:           server.New(pool, cfg),
+		Handler:           server.NewWithDeps(pool, cfg, server.Deps{Apps: appsMgr}),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 

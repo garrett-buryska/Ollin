@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/garrett-buryska/ollin/internal/apps"
 	"github.com/garrett-buryska/ollin/internal/audit"
 	"github.com/garrett-buryska/ollin/internal/auth"
 	"github.com/garrett-buryska/ollin/internal/config"
@@ -13,11 +14,30 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
+// Deps holds optional pre-constructed dependencies for server.NewWithDeps.
+type Deps struct {
+	Apps *apps.Manager
+}
+
 // New builds the root HTTP handler for Ollin, wiring API routes and the embedded SPA.
 func New(pool *pgxpool.Pool, cfg config.Config) http.Handler {
+	return NewWithDeps(pool, cfg, Deps{})
+}
+
+// NewWithDeps builds the root HTTP handler with injected dependencies (such as an apps.Manager).
+func NewWithDeps(pool *pgxpool.Pool, cfg config.Config, deps Deps) http.Handler {
 	mux := http.NewServeMux()
 	authHandler := auth.NewHandler(pool, cfg)
 	auditStore := audit.NewStore(pool)
+	appsMgr := deps.Apps
+	if appsMgr == nil {
+		appsMgr = apps.NewManager(
+			pool,
+			cfg,
+			apps.NewHTTPDockerClient(cfg.DockerSocket),
+			apps.NewHTTPCaddyClient(cfg.CaddyAdminURL, "127.0.0.1:8080"),
+		)
+	}
 
 	mux.HandleFunc("POST /api/auth/login", authHandler.Login)
 	mux.HandleFunc("POST /api/auth/logout", authHandler.Logout)
@@ -52,6 +72,29 @@ func New(pool *pgxpool.Pool, cfg config.Config) http.Handler {
 		}
 		return audit.Actor{ID: m.ID, IsAdmin: m.Role == auth.RoleAdmin}, true
 	}))
+
+	requireAuth := func(w http.ResponseWriter, r *http.Request) (apps.Actor, bool) {
+		m, ok := authHandler.RequireAuthenticated(w, r)
+		if !ok {
+			return apps.Actor{}, false
+		}
+		return apps.Actor{ID: m.ID, Username: m.Username, IsAdmin: m.Role == auth.RoleAdmin}, true
+	}
+	requireAdmin := func(w http.ResponseWriter, r *http.Request) (apps.Actor, bool) {
+		actor, ok := requireAuth(w, r)
+		if !ok {
+			return apps.Actor{}, false
+		}
+		if !actor.IsAdmin {
+			http.Error(w, `{"error":"admin role required"}`, http.StatusForbidden)
+			return apps.Actor{}, false
+		}
+		return actor, true
+	}
+	mux.HandleFunc("GET /api/apps", appsMgr.LauncherListHandler(requireAuth))
+	mux.HandleFunc("GET /api/admin/apps", appsMgr.AdminListHandler(requireAdmin))
+	mux.HandleFunc("POST /api/admin/apps", appsMgr.AdminAttachHandler(requireAdmin))
+
 	mux.Handle("/", spaHandler())
 
 	return requireSameOrigin(cfg.EffectiveOrigins(), mux)

@@ -4,6 +4,7 @@ import { loginWithPasskey } from "./lib/webauthn";
 import { HouseholdAdmin } from "./components/HouseholdAdmin";
 import { InviteOnboarding } from "./components/InviteOnboarding";
 import { AuditLogView } from "./components/AuditLogView";
+import { AppsAdmin, AttachedApp } from "./components/AppsAdmin";
 import {
   AuthStatus,
   Member,
@@ -15,7 +16,8 @@ import {
 export default function App() {
   const [member, setMember] = useState<Member | null>(null);
   const [authStatus, setAuthStatus] = useState<AuthStatus | null>(null);
-  const [view, setView] = useState<"home" | "security" | "household" | "audit">("home");
+  const [view, setView] = useState<"home" | "apps" | "security" | "household" | "audit">("home");
+  const [launcherApps, setLauncherApps] = useState<AttachedApp[]>([]);
   const [inviteToken, setInviteToken] = useState<string | null>(() => {
     const match = window.location.pathname.match(/^\/invite\/([^/]+)$/);
     return match ? decodeURIComponent(match[1]) : null;
@@ -63,6 +65,27 @@ export default function App() {
       active = false;
     };
   }, []);
+
+  useEffect(() => {
+    if (!member || (authStatus && authStatus !== "authenticated") || view !== "home") {
+      return;
+    }
+    let active = true;
+    Promise.resolve(fetch("/api/apps", { credentials: "same-origin" }))
+      .then(async (res) => {
+        if (!active || !res?.ok) return;
+        const data = (await res.json()) as { apps?: AttachedApp[] };
+        if (active && Array.isArray(data.apps)) {
+          setLauncherApps(data.apps);
+        }
+      })
+      .catch(() => {
+        // Ignore transient launcher fetch errors.
+      });
+    return () => {
+      active = false;
+    };
+  }, [member, authStatus, view]);
 
   async function handleLogin(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -319,6 +342,15 @@ export default function App() {
             {member.role === "admin" && (
               <button
                 type="button"
+                onClick={() => setView("apps")}
+                className="rounded-lg border border-stone-300 px-3 py-1.5 text-sm font-medium text-stone-700 hover:bg-stone-100"
+              >
+                Apps
+              </button>
+            )}
+            {member.role === "admin" && (
+              <button
+                type="button"
                 onClick={() => setView("household")}
                 className="rounded-lg border border-stone-300 px-3 py-1.5 text-sm font-medium text-stone-700 hover:bg-stone-100"
               >
@@ -371,6 +403,8 @@ export default function App() {
               </button>
             </div>
           </div>
+        ) : view === "apps" && member.role === "admin" ? (
+          <AppsAdmin onBack={() => setView("home")} />
         ) : view === "household" && member.role === "admin" ? (
           <HouseholdAdmin currentMemberId={member.id} onBack={() => setView("home")} />
         ) : view === "audit" ? (
@@ -385,12 +419,32 @@ export default function App() {
             </p>
 
             <div className="mt-8 grid gap-4 sm:grid-cols-2">
-              <div className="rounded-xl border border-dashed border-stone-300 bg-white p-5">
-                <h2 className="font-medium text-stone-900">Apps</h2>
-                <p className="mt-1 text-sm text-stone-500">
-                  Attached Household Apps will appear in this launcher.
-                </p>
-              </div>
+              {launcherApps.length > 0 ? (
+                launcherApps.map((app) => (
+                  <a
+                    key={app.id}
+                    href={app.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="rounded-xl border border-stone-200 bg-white p-5 text-left transition-colors hover:border-stone-400"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <h2 className="font-medium text-stone-900">{app.name}</h2>
+                      <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-xs font-medium text-emerald-700">
+                        {app.status}
+                      </span>
+                    </div>
+                    <p className="mt-1 text-sm text-stone-500">{app.url}</p>
+                  </a>
+                ))
+              ) : (
+                <div className="rounded-xl border border-dashed border-stone-300 bg-white p-5">
+                  <h2 className="font-medium text-stone-900">Apps</h2>
+                  <p className="mt-1 text-sm text-stone-500">
+                    Attached Household Apps will appear in this launcher.
+                  </p>
+                </div>
+              )}
               <button
                 type="button"
                 onClick={() => setView("security")}

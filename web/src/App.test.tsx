@@ -231,6 +231,8 @@ describe("Ollin Auth & Home Shell", () => {
           { status: 200 },
         ),
       )
+      // GET /api/apps on home launcher -> 200
+      .mockResolvedValueOnce(new Response(JSON.stringify({ apps: [] }), { status: 200 }))
       // GET /api/auth/passkeys when Security settings opens -> 200
       .mockResolvedValueOnce(new Response(JSON.stringify({ passkeys: [] }), { status: 200 }))
       // POST /api/auth/totp/rotate/setup -> 200
@@ -348,6 +350,8 @@ describe("Ollin Auth & Home Shell", () => {
           { status: 200 },
         ),
       )
+      // GET /api/apps on home launcher -> 200
+      .mockResolvedValueOnce(new Response(JSON.stringify({ apps: [] }), { status: 200 }))
       // Initial GET /api/auth/passkeys -> empty
       .mockResolvedValueOnce(new Response(JSON.stringify({ passkeys: [] }), { status: 200 }))
       // POST /api/auth/passkeys/register/begin -> 200
@@ -419,6 +423,7 @@ describe("Ollin Auth & Home Shell", () => {
       .mockResolvedValueOnce(
         new Response(JSON.stringify({ member: { id: "m-1", username: "admin", role: "admin" } }), { status: 200 }),
       )
+      .mockResolvedValueOnce(new Response(JSON.stringify({ apps: [] }), { status: 200 }))
       .mockResolvedValueOnce(new Response(JSON.stringify({ passkeys: [] }), { status: 200 }))
       .mockResolvedValueOnce(new Response(JSON.stringify({ revoked_count: 2 }), { status: 200 }));
     vi.stubGlobal("fetch", fetchMock);
