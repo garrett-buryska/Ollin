@@ -28,12 +28,17 @@ export function validateRedirectUrl(rawRedirect: string | null | undefined, curr
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
     return null;
   }
+  if (current.protocol === "https:" && parsed.protocol !== "https:") {
+    return null;
+  }
   if (parsed.username !== "" || parsed.password !== "") {
     return null;
   }
 
   const baseHost = current.hostname.toLowerCase().replace(/\.$/, "");
-  const domain = baseHost.startsWith("ollin.") ? baseHost.slice("ollin.".length) : baseHost;
+  const ollinRemainder = baseHost.startsWith("ollin.") ? baseHost.slice("ollin.".length) : "";
+  const domain =
+    ollinRemainder === "localhost" || ollinRemainder.includes(".") ? ollinRemainder : baseHost;
   const targetHost = parsed.hostname.toLowerCase().replace(/\.$/, "");
 
   if (!domain || !targetHost) {

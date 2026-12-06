@@ -41,10 +41,16 @@ describe("validateRedirectUrl", () => {
     ).toBeNull();
   });
 
-  it("rejects unsafe protocols, userinfo, and empty values", () => {
+  it("rejects unsafe protocols, scheme downgrades, userinfo, and empty values", () => {
     expect(validateRedirectUrl("javascript:alert(1)", "https://ollin.example.com")).toBeNull();
     expect(
       validateRedirectUrl("data:text/html,<script>alert(1)</script>", "https://ollin.example.com"),
+    ).toBeNull();
+    expect(
+      validateRedirectUrl("http://notes.example.com/", "https://ollin.example.com"),
+    ).toBeNull();
+    expect(
+      validateRedirectUrl("https://evil.com/", "https://ollin.com"),
     ).toBeNull();
     expect(
       validateRedirectUrl("https://notes.example.com@evil.com/", "https://ollin.example.com"),

@@ -35,7 +35,7 @@ export default function App() {
   const [showInviteCodeForm, setShowInviteCodeForm] = useState(false);
   const [inviteCodeInput, setInviteCodeInput] = useState("");
 
-  function completeAuth(nextMember: Member, status: AuthStatus = "authenticated"): boolean {
+  function applyAuthOrRedirect(nextMember: Member, status: AuthStatus = "authenticated"): boolean {
     if (status === "authenticated" && redirectTarget) {
       window.location.assign(redirectTarget);
       return true;
@@ -52,7 +52,7 @@ export default function App() {
         if (!active) return;
         if (res.ok) {
           const data = (await res.json()) as { member: Member; status?: AuthStatus };
-          completeAuth(data.member, data.status ?? "authenticated");
+          applyAuthOrRedirect(data.member, data.status ?? "authenticated");
         }
       })
       .catch(() => {
@@ -83,7 +83,7 @@ export default function App() {
         return;
       }
       const data = (await res.json()) as { member: Member; status?: AuthStatus };
-      if (completeAuth(data.member, data.status ?? "authenticated")) {
+      if (applyAuthOrRedirect(data.member, data.status ?? "authenticated")) {
         return;
       }
       setView("home");
@@ -100,7 +100,7 @@ export default function App() {
     setPasskeySubmitting(true);
     try {
       const data = await loginWithPasskey();
-      if (completeAuth(data.member, data.status ?? "authenticated")) {
+      if (applyAuthOrRedirect(data.member, data.status ?? "authenticated")) {
         return;
       }
       setView("home");
@@ -278,7 +278,7 @@ export default function App() {
       <TotpEnrollmentScreen
         member={member}
         onComplete={(enrolled) => {
-          completeAuth(enrolled, "authenticated");
+          applyAuthOrRedirect(enrolled, "authenticated");
         }}
         onLogout={handleLogout}
       />
@@ -290,7 +290,7 @@ export default function App() {
       <TotpVerifyScreen
         member={member}
         onVerified={(verified) => {
-          completeAuth(verified, "authenticated");
+          applyAuthOrRedirect(verified, "authenticated");
         }}
         onLogout={handleLogout}
       />

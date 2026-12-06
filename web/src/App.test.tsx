@@ -455,16 +455,22 @@ describe("Ollin Auth & Home Shell", () => {
     expect(fetchMock).toHaveBeenCalledWith("/api/invites/abc-123", expect.objectContaining({ credentials: "same-origin" }));
   });
 
-  it("navigates to a validated redirect URL after password login", async () => {
+  function stubLoginLocation(origin: string, redirect: string) {
     const assignMock = vi.fn();
+    const parsed = new URL(origin);
     vi.stubGlobal("location", {
       ...window.location,
-      origin: "http://ollin.localhost:8080",
-      hostname: "ollin.localhost",
-      search: `?redirect=${encodeURIComponent("http://notes.localhost:8080/notes/123")}`,
+      origin: parsed.origin,
+      hostname: parsed.hostname,
+      search: `?redirect=${encodeURIComponent(redirect)}`,
       pathname: "/login",
       assign: assignMock,
     });
+    return assignMock;
+  }
+
+  it("navigates to a validated redirect URL after password login", async () => {
+    const assignMock = stubLoginLocation("http://ollin.localhost:8080", "http://notes.localhost:8080/notes/123");
 
     const fetchMock = vi
       .fn()
@@ -493,15 +499,7 @@ describe("Ollin Auth & Home Shell", () => {
   });
 
   it("preserves redirect across TOTP 2FA verification and navigates upon completion", async () => {
-    const assignMock = vi.fn();
-    vi.stubGlobal("location", {
-      ...window.location,
-      origin: "https://ollin.example.com",
-      hostname: "ollin.example.com",
-      search: `?redirect=${encodeURIComponent("https://calendar.example.com/events")}`,
-      pathname: "/login",
-      assign: assignMock,
-    });
+    const assignMock = stubLoginLocation("https://ollin.example.com", "https://calendar.example.com/events");
 
     const fetchMock = vi
       .fn()
@@ -545,15 +543,7 @@ describe("Ollin Auth & Home Shell", () => {
   });
 
   it("preserves redirect across TOTP 2FA enrollment and navigates upon completion", async () => {
-    const assignMock = vi.fn();
-    vi.stubGlobal("location", {
-      ...window.location,
-      origin: "https://ollin.example.com",
-      hostname: "ollin.example.com",
-      search: `?redirect=${encodeURIComponent("https://notes.example.com/welcome")}`,
-      pathname: "/login",
-      assign: assignMock,
-    });
+    const assignMock = stubLoginLocation("https://ollin.example.com", "https://notes.example.com/welcome");
 
     const fetchMock = vi
       .fn()
@@ -605,15 +595,7 @@ describe("Ollin Auth & Home Shell", () => {
   });
 
   it("navigates to a validated redirect URL after Passkey login", async () => {
-    const assignMock = vi.fn();
-    vi.stubGlobal("location", {
-      ...window.location,
-      origin: "https://ollin.example.com",
-      hostname: "ollin.example.com",
-      search: `?redirect=${encodeURIComponent("https://notes.example.com/")}`,
-      pathname: "/login",
-      assign: assignMock,
-    });
+    const assignMock = stubLoginLocation("https://ollin.example.com", "https://notes.example.com/");
 
     const fetchMock = vi
       .fn()
@@ -665,15 +647,7 @@ describe("Ollin Auth & Home Shell", () => {
   });
 
   it("ignores off-domain redirect URLs and falls back to the Ollin landing page", async () => {
-    const assignMock = vi.fn();
-    vi.stubGlobal("location", {
-      ...window.location,
-      origin: "https://ollin.example.com",
-      hostname: "ollin.example.com",
-      search: `?redirect=${encodeURIComponent("https://evil.com/phish")}`,
-      pathname: "/login",
-      assign: assignMock,
-    });
+    const assignMock = stubLoginLocation("https://ollin.example.com", "https://evil.com/phish");
 
     const fetchMock = vi
       .fn()
@@ -701,15 +675,7 @@ describe("Ollin Auth & Home Shell", () => {
   });
 
   it("redirects an already-authenticated member visiting /login with a valid redirect", async () => {
-    const assignMock = vi.fn();
-    vi.stubGlobal("location", {
-      ...window.location,
-      origin: "https://ollin.example.com",
-      hostname: "ollin.example.com",
-      search: `?redirect=${encodeURIComponent("https://notes.example.com/inbox")}`,
-      pathname: "/login",
-      assign: assignMock,
-    });
+    const assignMock = stubLoginLocation("https://ollin.example.com", "https://notes.example.com/inbox");
 
     const fetchMock = vi.fn().mockResolvedValueOnce(
       new Response(
