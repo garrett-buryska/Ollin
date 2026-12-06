@@ -326,3 +326,98 @@ func writeJSON(w http.ResponseWriter, status int, payload any) {
 func writeJSONError(w http.ResponseWriter, status int, msg string) {
 	writeJSON(w, status, map[string]string{"error": msg})
 }
+
+// AdminUpdateIconHandler handles PUT /api/admin/apps/{id}/icon for uploading an icon file or setting an icon path/URL.
+func (m *Manager) AdminUpdateIconHandler(requireAdmin AuthFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		actor, appID, ok := requireAdminWithAppID(w, r, requireAdmin)
+		if !ok {
+			return
+		}
+
+		ct := strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type")))
+		if strings.HasPrefix(ct, "multipart/form-data") {
+			r.Body = http.MaxBytesReader(w, r.Body, MaxIconBytes+64*1024)
+			if err := r.ParseMultipartForm(MaxIconBytes); err != nil {
+				writeJSONError(w, http.StatusBadRequest, "icon upload must be 1 MiB or smaller")
+				return
+			}
+			file, _, err := r.FormFile("icon")
+			if err != nil {
+				writeJSONError(w, http.StatusBadRequest, "icon file field is required")
+				return
+			}
+			defer func() { _ = file.Close() }()
+
+			data, err := io.ReadAll(io.LimitReader(file, MaxIconBytes+1))
+			if err != nil {
+				writeJSONError(w, http.StatusBadRequest, "failed to read icon file")
+				return
+			}
+			app, err := m.SetCustomIcon(r.Context(), actor, appID, data)
+			if err != nil {
+				writeAppError(w, err, "failed to update app icon")
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"app": app})
+			return
+		}
+
+		var body struct {
+			Icon string `json:"icon"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&body); err != nil {
+			writeJSONError(w, http.StatusBadRequest, "invalid JSON body")
+			return
+		}
+		app, err := m.SetIconPathOrURL(r.Context(), actor, appID, body.Icon)
+		if err != nil {
+			writeAppError(w, err, "failed to update app icon")
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"app": app})
+	}
+}
+
+// AdminDeleteIconHandler handles DELETE /api/admin/apps/{id}/icon.
+func (m *Manager) AdminDeleteIconHandler(requireAdmin AuthFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		actor, appID, ok := requireAdminWithAppID(w, r, requireAdmin)
+		if !ok {
+			return
+		}
+		app, err := m.SetIconPathOrURL(r.Context(), actor, appID, "")
+		if err != nil {
+			writeAppError(w, err, "failed to clear app icon")
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"app": app})
+	}
+}
+
+// AppIconHandler handles GET /api/apps/{id}/icon for authenticated Members.
+func (m *Manager) AppIconHandler(requireAuth AuthFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if _, ok := requireAuth(w, r); !ok {
+			return
+		}
+		appID := r.PathValue("id")
+		if appID == "" {
+			writeJSONError(w, http.StatusBadRequest, "app id is required")
+			return
+		}
+		data, contentType, err := m.GetIconData(r.Context(), appID)
+		if err != nil {
+			writeAppError(w, err, "failed to load app icon")
+			return
+		}
+		w.Header().Set("Content-Type", contentType)
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Cache-Control", "public, max-age=3600")
+		if contentType == "image/svg+xml" {
+			w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'")
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(data)
+	}
+}

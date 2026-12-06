@@ -88,6 +88,7 @@ func NewWithDeps(pool *pgxpool.Pool, cfg config.Config, deps Deps) http.Handler 
 		return actor, true
 	}
 	mux.HandleFunc("GET /api/apps", withSubdomainCORS(cfg, appsMgr.LauncherListHandler(requireAuth)))
+	mux.HandleFunc("GET /api/apps/{id}/icon", appsMgr.AppIconHandler(requireAuth))
 	mux.HandleFunc("OPTIONS /api/apps", withSubdomainCORS(cfg, func(w http.ResponseWriter, r *http.Request) {
 		if w.Header().Get("Access-Control-Allow-Origin") != "" {
 			w.Header().Set("Access-Control-Allow-Methods", "GET, OPTIONS")
@@ -108,6 +109,8 @@ func NewWithDeps(pool *pgxpool.Pool, cfg config.Config, deps Deps) http.Handler 
 	mux.HandleFunc("POST /api/admin/apps/update-all", appsMgr.AdminUpdateAllHandler(requireAdmin))
 	mux.HandleFunc("POST /api/admin/apps/{id}/rollback", appsMgr.AdminRollbackHandler(requireAdmin))
 	mux.HandleFunc("PUT /api/admin/apps/{id}/env", appsMgr.AdminUpdateEnvHandler(requireAdmin))
+	mux.HandleFunc("PUT /api/admin/apps/{id}/icon", appsMgr.AdminUpdateIconHandler(requireAdmin))
+	mux.HandleFunc("DELETE /api/admin/apps/{id}/icon", appsMgr.AdminDeleteIconHandler(requireAdmin))
 	mux.HandleFunc("GET /api/admin/apps/{id}/status", appsMgr.AdminStatusHandler(requireAdmin))
 	mux.HandleFunc("GET /api/admin/apps/{id}/logs", appsMgr.AdminLogsHandler(requireAdmin))
 	mux.HandleFunc("POST /api/admin/apps/reconcile", appsMgr.AdminReconcileHandler(requireAdmin))

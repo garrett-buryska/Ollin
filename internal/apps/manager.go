@@ -1,6 +1,7 @@
 package apps
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -11,10 +12,13 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"net/url"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/garrett-buryska/ollin/internal/audit"
 	"github.com/garrett-buryska/ollin/internal/config"
@@ -46,7 +50,7 @@ const (
 )
 
 const appColumns = `id::text, slug, subdomain, name, description, version, image, previous_image, source_type,
-	manifest_url, icon, container_id, host_port, container_port, healthcheck,
+	manifest_url, icon, icon_content_type, container_id, host_port, container_port, healthcheck,
 	database_name, database_user, auth_mode, env_config, volumes, status, created_at, updated_at`
 
 var (
@@ -101,6 +105,7 @@ type AttachRawOCIInput struct {
 	ContainerPort int               `json:"container_port"`
 	Database      string            `json:"database,omitempty"`
 	AuthMode      AuthMode          `json:"auth_mode,omitempty"`
+	Icon          string            `json:"icon,omitempty"`
 	Env           map[string]string `json:"env,omitempty"`
 	Volumes       []string          `json:"volumes,omitempty"`
 }
@@ -187,6 +192,7 @@ func (m *Manager) AttachRawOCI(ctx context.Context, actor Actor, in AttachRawOCI
 		Name:          norm.Name,
 		Image:         norm.Image,
 		SourceType:    SourceTypeOCI,
+		Icon:          norm.Icon,
 		ContainerPort: norm.ContainerPort,
 		Database:      norm.Database,
 		AuthMode:      norm.AuthMode,
@@ -1124,10 +1130,11 @@ func actorIDPtr(actor Actor) *string {
 
 func (m *Manager) scanApp(row pgx.Row) (App, error) {
 	var app App
+	var iconContentType string
 	var envRaw, volRaw []byte
 	if err := row.Scan(
 		&app.ID, &app.Slug, &app.Subdomain, &app.Name, &app.Description, &app.Version,
-		&app.Image, &app.PreviousImage, &app.SourceType, &app.ManifestURL, &app.Icon, &app.ContainerID, &app.HostPort,
+		&app.Image, &app.PreviousImage, &app.SourceType, &app.ManifestURL, &app.Icon, &iconContentType, &app.ContainerID, &app.HostPort,
 		&app.ContainerPort, &app.Healthcheck, &app.DatabaseName, &app.DatabaseUser,
 		&app.AuthMode, &envRaw, &volRaw,
 		&app.Status, &app.CreatedAt, &app.UpdatedAt,
@@ -1137,13 +1144,23 @@ func (m *Manager) scanApp(row pgx.Row) (App, error) {
 	_ = json.Unmarshal(envRaw, &app.EnvConfig)
 	_ = json.Unmarshal(volRaw, &app.Volumes)
 	app.URL = m.cfg.AppOrigin(app.Subdomain, app.HostPort)
-	app.IconURL = resolveAppIconURL(app.URL, app.Icon)
+	if iconContentType != "" {
+		app.IconURL = strings.TrimRight(m.cfg.OllinOrigin(), "/") + "/api/apps/" + app.ID + "/icon?v=" + strconv.FormatInt(app.UpdatedAt.UnixMilli(), 10)
+	} else {
+		app.IconURL = resolveAppIconURL(app.URL, app.Icon)
+	}
 	return app, nil
 }
 
 func resolveAppIconURL(appOrigin, icon string) string {
 	trimmed := strings.TrimSpace(icon)
-	if trimmed == "" || !strings.HasPrefix(trimmed, "/") || strings.HasPrefix(trimmed, "//") {
+	if trimmed == "" {
+		return ""
+	}
+	if strings.HasPrefix(trimmed, "http://") || strings.HasPrefix(trimmed, "https://") {
+		return trimmed
+	}
+	if !strings.HasPrefix(trimmed, "/") || strings.HasPrefix(trimmed, "//") {
 		return ""
 	}
 	return strings.TrimRight(appOrigin, "/") + trimmed
@@ -1212,6 +1229,11 @@ func normalizeRawOCIInput(in AttachRawOCIInput) (AttachRawOCIInput, error) {
 		return AttachRawOCIInput{}, err
 	}
 
+	icon, err := validateOptionalRawOCIIcon(in.Icon)
+	if err != nil {
+		return AttachRawOCIInput{}, err
+	}
+
 	return AttachRawOCIInput{
 		Name:          name,
 		Subdomain:     sub,
@@ -1219,9 +1241,28 @@ func normalizeRawOCIInput(in AttachRawOCIInput) (AttachRawOCIInput, error) {
 		ContainerPort: in.ContainerPort,
 		Database:      dbType,
 		AuthMode:      authMode,
+		Icon:          icon,
 		Env:           env,
 		Volumes:       volumes,
 	}, nil
+}
+
+func validateOptionalRawOCIIcon(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", nil
+	}
+	if strings.HasPrefix(trimmed, "/") {
+		return validateAppRelativeIconPath(trimmed)
+	}
+	if strings.ContainsAny(trimmed, "\\ \t\r\n") {
+		return "", errors.New("icon must be a valid App-relative path or http(s) URL")
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+		return "", errors.New("icon must be an App-relative path starting with '/' or an http(s) URL")
+	}
+	return trimmed, nil
 }
 
 func validateSubdomainSlug(raw, field string) (string, error) {
@@ -1315,4 +1356,136 @@ func generateAppToken() (raw string, hash string, err error) {
 func hashAppToken(raw string) string {
 	sum := sha256.Sum256([]byte(raw))
 	return hex.EncodeToString(sum[:])
+}
+
+// MaxIconBytes is the maximum permitted size for an uploaded custom App icon (1 MiB).
+const MaxIconBytes = 1 << 20
+
+var svgEventAttrPattern = regexp.MustCompile(`(?i)\bon[a-z]+\s*=`)
+
+// ValidateUploadedIcon verifies that data is a non-empty PNG, WebP, or safe SVG within MaxIconBytes
+// and returns its canonical MIME content type.
+func ValidateUploadedIcon(data []byte) (string, error) {
+	if len(data) == 0 {
+		return "", errors.New("icon file is empty")
+	}
+	if len(data) > MaxIconBytes {
+		return "", errors.New("icon file must be 1 MiB or smaller")
+	}
+	if len(data) >= 8 && bytes.Equal(data[:8], []byte("\x89PNG\r\n\x1a\n")) {
+		return "image/png", nil
+	}
+	if len(data) >= 12 && bytes.Equal(data[:4], []byte("RIFF")) && bytes.Equal(data[8:12], []byte("WEBP")) {
+		return "image/webp", nil
+	}
+	if utf8.Valid(data) {
+		lower := strings.ToLower(strings.TrimSpace(string(data)))
+		if (strings.HasPrefix(lower, "<svg") || strings.HasPrefix(lower, "<?xml")) &&
+			strings.Contains(lower, "<svg") && strings.Contains(lower, "</svg>") {
+			if strings.Contains(lower, "<script") || strings.Contains(lower, "javascript:") || svgEventAttrPattern.MatchString(lower) {
+				return "", errors.New("svg icon must not contain scripts or event handlers")
+			}
+			return "image/svg+xml", nil
+		}
+	}
+	return "", errors.New("icon must be a valid PNG, SVG, or WebP image")
+}
+
+// SetCustomIcon stores an uploaded custom icon image for a raw OCI App.
+func (m *Manager) SetCustomIcon(ctx context.Context, actor Actor, appID string, data []byte) (App, error) {
+	app, err := m.getAppByID(ctx, appID)
+	if err != nil {
+		return App{}, err
+	}
+	if app.SourceType != string(SourceTypeOCI) {
+		return App{}, fmt.Errorf("%w: custom icons are only supported for raw OCI apps", errValidation)
+	}
+	contentType, err := ValidateUploadedIcon(data)
+	if err != nil {
+		return App{}, fmt.Errorf("%w: %v", errValidation, err)
+	}
+
+	row := m.pool.QueryRow(ctx, `
+		UPDATE installed_apps
+		SET icon = '', icon_data = $2, icon_content_type = $3, updated_at = now()
+		WHERE id = $1
+		RETURNING `+appColumns, appID, data, contentType)
+	updated, err := m.scanApp(row)
+	if err != nil {
+		return App{}, err
+	}
+
+	_ = m.audit.Record(ctx, audit.Input{
+		ActorID:       actorIDPtr(actor),
+		ActorUsername: actor.Username,
+		Category:      audit.CategorySecurity,
+		Action:        "admin.app.icon_update",
+		TargetType:    "app",
+		TargetID:      updated.ID,
+		Metadata: map[string]any{
+			"slug":         updated.Slug,
+			"content_type": contentType,
+		},
+	})
+	return updated, nil
+}
+
+// SetIconPathOrURL updates or clears the icon path/URL for a raw OCI App, clearing any stored icon bytes.
+func (m *Manager) SetIconPathOrURL(ctx context.Context, actor Actor, appID, rawIcon string) (App, error) {
+	app, err := m.getAppByID(ctx, appID)
+	if err != nil {
+		return App{}, err
+	}
+	if app.SourceType != string(SourceTypeOCI) {
+		return App{}, fmt.Errorf("%w: custom icons are only supported for raw OCI apps", errValidation)
+	}
+	validated, err := validateOptionalRawOCIIcon(rawIcon)
+	if err != nil {
+		return App{}, fmt.Errorf("%w: %v", errValidation, err)
+	}
+
+	row := m.pool.QueryRow(ctx, `
+		UPDATE installed_apps
+		SET icon = $2, icon_data = NULL, icon_content_type = '', updated_at = now()
+		WHERE id = $1
+		RETURNING `+appColumns, appID, validated)
+	updated, err := m.scanApp(row)
+	if err != nil {
+		return App{}, err
+	}
+
+	_ = m.audit.Record(ctx, audit.Input{
+		ActorID:       actorIDPtr(actor),
+		ActorUsername: actor.Username,
+		Category:      audit.CategorySecurity,
+		Action:        "admin.app.icon_update",
+		TargetType:    "app",
+		TargetID:      updated.ID,
+		Metadata: map[string]any{
+			"slug": updated.Slug,
+			"icon": validated,
+		},
+	})
+	return updated, nil
+}
+
+// GetIconData returns the stored custom icon bytes and MIME content type for an App.
+func (m *Manager) GetIconData(ctx context.Context, appID string) ([]byte, string, error) {
+	var data []byte
+	var contentType string
+	err := m.pool.QueryRow(ctx, `
+		SELECT icon_data, icon_content_type
+		FROM installed_apps
+		WHERE id = $1
+	`, appID).Scan(&data, &contentType)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, "", fmt.Errorf("%w: %s", errNotFound, appID)
+		}
+		return nil, "", err
+	}
+	if len(data) == 0 || contentType == "" {
+		return nil, "", fmt.Errorf("%w: icon not found for app %s", errNotFound, appID)
+	}
+	return data, contentType, nil
 }

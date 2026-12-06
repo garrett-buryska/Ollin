@@ -108,6 +108,9 @@ export function AppsAdmin({ onBack }: AppsAdminProps) {
   const [subdomain, setSubdomain] = useState("");
   const [image, setImage] = useState("");
   const [containerPort, setContainerPort] = useState("80");
+  const [iconInput, setIconInput] = useState("");
+  const [iconFile, setIconFile] = useState<File | null>(null);
+  const [iconFileKey, setIconFileKey] = useState(0);
   const [envText, setEnvText] = useState("");
   const [volumesText, setVolumesText] = useState("");
   const [provisionPostgres, setProvisionPostgres] = useState(false);
@@ -121,6 +124,9 @@ export function AppsAdmin({ onBack }: AppsAdminProps) {
   const [busyAppId, setBusyAppId] = useState<string | null>(null);
   const [editingEnvAppId, setEditingEnvAppId] = useState<string | null>(null);
   const [editingEnvText, setEditingEnvText] = useState("");
+  const [editingIconAppId, setEditingIconAppId] = useState<string | null>(null);
+  const [editingIconInput, setEditingIconInput] = useState("");
+  const [editingIconFile, setEditingIconFile] = useState<File | null>(null);
   const [logsAppId, setLogsAppId] = useState<string | null>(null);
   const [logsText, setLogsText] = useState("");
   const [liveStatus, setLiveStatus] = useState<LiveStatus | null>(null);
@@ -270,6 +276,7 @@ export function AppsAdmin({ onBack }: AppsAdminProps) {
           image: image.trim(),
           container_port: parsedPort,
           ...(provisionPostgres ? { database: "postgres" } : {}),
+          ...(iconInput.trim() && !iconFile ? { icon: iconInput.trim() } : {}),
           env,
           volumes,
         }),
@@ -279,11 +286,33 @@ export function AppsAdmin({ onBack }: AppsAdminProps) {
         setError(body.error ?? "Failed to attach App");
         return;
       }
-      setApps((prev) => [...prev, body.app!]);
+      let attached = body.app;
+      if (iconFile) {
+        const formData = new FormData();
+        formData.append("icon", iconFile);
+        const iconRes = await fetch(`/api/admin/apps/${encodeURIComponent(attached.id)}/icon`, {
+          method: "PUT",
+          credentials: "same-origin",
+          body: formData,
+        });
+        const iconBody = (await iconRes.json().catch(() => ({}))) as {
+          app?: AttachedApp;
+          error?: string;
+        };
+        if (iconRes.ok && iconBody.app) {
+          attached = iconBody.app;
+        } else {
+          setError(iconBody.error ?? "App attached, but failed to upload custom icon");
+        }
+      }
+      setApps((prev) => [...prev, attached]);
       setName("");
       setSubdomain("");
       setImage("");
       setContainerPort("80");
+      setIconInput("");
+      setIconFile(null);
+      setIconFileKey((k) => k + 1);
       setEnvText("");
       setVolumesText("");
       setProvisionPostgres(false);
@@ -380,6 +409,59 @@ export function AppsAdmin({ onBack }: AppsAdminProps) {
       },
       "Failed to update environment variables",
       () => setEditingEnvAppId(null),
+    );
+  }
+
+  function openIconEditor(app: AttachedApp) {
+    setEditingIconAppId(app.id);
+    setEditingIconInput(app.icon ?? "");
+    setEditingIconFile(null);
+    setEditingEnvAppId(null);
+    setLogsAppId(null);
+  }
+
+  function handleSaveIcon(appId: string) {
+    if (editingIconFile) {
+      const formData = new FormData();
+      formData.append("icon", editingIconFile);
+      return runAppMutation(
+        appId,
+        `/api/admin/apps/${encodeURIComponent(appId)}/icon`,
+        {
+          method: "PUT",
+          body: formData,
+        },
+        "Failed to upload custom icon",
+        () => {
+          setEditingIconAppId(null);
+          setEditingIconFile(null);
+        },
+      );
+    }
+    return runAppMutation(
+      appId,
+      `/api/admin/apps/${encodeURIComponent(appId)}/icon`,
+      {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ icon: editingIconInput.trim() }),
+      },
+      "Failed to update app icon",
+      () => setEditingIconAppId(null),
+    );
+  }
+
+  function handleClearIcon(appId: string) {
+    return runAppMutation(
+      appId,
+      `/api/admin/apps/${encodeURIComponent(appId)}/icon`,
+      { method: "DELETE" },
+      "Failed to clear app icon",
+      () => {
+        setEditingIconAppId(null);
+        setEditingIconInput("");
+        setEditingIconFile(null);
+      },
     );
   }
 
@@ -705,6 +787,34 @@ export function AppsAdmin({ onBack }: AppsAdminProps) {
           </div>
 
           <div>
+            <label htmlFor="app-icon" className="block text-sm font-medium text-stone-700">
+              Icon Path or URL (optional)
+            </label>
+            <input
+              id="app-icon"
+              type="text"
+              value={iconInput}
+              onChange={(e) => setIconInput(e.target.value)}
+              placeholder="/icon.svg or https://..."
+              className="mt-1 block w-full rounded-lg border border-stone-300 px-3 py-2 text-sm text-stone-900 focus:border-stone-900 focus:outline-none"
+            />
+          </div>
+
+          <div>
+            <label htmlFor="app-icon-file" className="block text-sm font-medium text-stone-700">
+              Upload Custom Icon (optional, PNG/SVG/WebP)
+            </label>
+            <input
+              key={iconFileKey}
+              id="app-icon-file"
+              type="file"
+              accept=".png,.svg,.webp,image/png,image/svg+xml,image/webp"
+              onChange={(e) => setIconFile(e.target.files?.[0] ?? null)}
+              className="mt-1 block w-full rounded-lg border border-stone-300 px-3 py-1.5 text-sm text-stone-700 file:mr-3 file:rounded-md file:border-0 file:bg-stone-100 file:px-2.5 file:py-1 file:text-xs file:font-medium file:text-stone-800"
+            />
+          </div>
+
+          <div>
             <label htmlFor="app-env" className="block text-sm font-medium text-stone-700">
               Environment Variables (optional, KEY=VALUE per line)
             </label>
@@ -902,6 +1012,17 @@ export function AppsAdmin({ onBack }: AppsAdminProps) {
                     >
                       Env
                     </button>
+                    {app.source_type === "oci" && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          editingIconAppId === app.id ? setEditingIconAppId(null) : openIconEditor(app)
+                        }
+                        className="rounded-lg border border-stone-300 px-3 py-1.5 text-sm font-medium text-stone-700 hover:bg-stone-100"
+                      >
+                        Icon
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() =>
@@ -978,6 +1099,69 @@ export function AppsAdmin({ onBack }: AppsAdminProps) {
                       <button
                         type="button"
                         onClick={() => setEditingEnvAppId(null)}
+                        className="rounded-lg border border-stone-300 bg-white px-3 py-1.5 text-xs font-medium text-stone-700 hover:bg-stone-100"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {editingIconAppId === app.id && (
+                  <div className="mt-4 space-y-3 rounded-xl border border-stone-200 bg-stone-50 p-4">
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      <div>
+                        <label
+                          htmlFor={`edit-icon-${app.id}`}
+                          className="block text-xs font-medium text-stone-700"
+                        >
+                          Icon Path or URL
+                        </label>
+                        <input
+                          id={`edit-icon-${app.id}`}
+                          type="text"
+                          value={editingIconInput}
+                          onChange={(e) => setEditingIconInput(e.target.value)}
+                          placeholder="/icon.svg or https://..."
+                          className="mt-1 block w-full rounded-lg border border-stone-300 bg-white px-3 py-2 text-xs text-stone-900 focus:border-stone-900 focus:outline-none"
+                        />
+                      </div>
+                      <div>
+                        <label
+                          htmlFor={`edit-icon-file-${app.id}`}
+                          className="block text-xs font-medium text-stone-700"
+                        >
+                          Upload Custom Icon (PNG, SVG, or WebP)
+                        </label>
+                        <input
+                          id={`edit-icon-file-${app.id}`}
+                          type="file"
+                          accept=".png,.svg,.webp,image/png,image/svg+xml,image/webp"
+                          onChange={(e) => setEditingIconFile(e.target.files?.[0] ?? null)}
+                          className="mt-1 block w-full rounded-lg border border-stone-300 bg-white px-3 py-1.5 text-xs text-stone-700 file:mr-2 file:rounded file:border-0 file:bg-stone-100 file:px-2 file:py-0.5 file:text-xs file:font-medium file:text-stone-800"
+                        />
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={busyAppId === app.id}
+                        onClick={() => handleSaveIcon(app.id)}
+                        className="rounded-lg bg-stone-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-stone-800 disabled:opacity-50"
+                      >
+                        Save Icon
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busyAppId === app.id}
+                        onClick={() => handleClearIcon(app.id)}
+                        className="rounded-lg border border-red-300 bg-white px-3 py-1.5 text-xs font-medium text-red-700 hover:bg-red-50 disabled:opacity-50"
+                      >
+                        Clear Icon
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setEditingIconAppId(null)}
                         className="rounded-lg border border-stone-300 bg-white px-3 py-1.5 text-xs font-medium text-stone-700 hover:bg-stone-100"
                       >
                         Cancel
