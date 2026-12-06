@@ -4,6 +4,26 @@ Ollin runs as a Docker Compose stack (`ollin` + `postgres`) behind host-level **
 
 All secrets (`.env` and Cloudflare Tunnel tokens) live **only on the server** and must never be committed to Git.
 
+## Quick start: One-step Ubuntu bootstrap (`setup.sh`)
+
+On a fresh (or already-configured) Ubuntu host, clone the repository and run the idempotent bootstrap script:
+
+```bash
+git clone https://github.com/garrett-buryska/Ollin.git
+cd Ollin
+./setup.sh
+```
+
+`setup.sh` will:
+1. Install only missing host prerequisites (Docker Engine + Compose plugin, Caddy, and `cloudflared`).
+2. Prompt for `DOMAIN`, `POSTGRES_PASSWORD`, `ADMIN_PASSWORD`, and an optional Cloudflare `TUNNEL_TOKEN` (pressing Enter on an existing installation preserves previously saved values).
+3. Write `/opt/ollin/.env` with `0600` permissions and sync `/opt/ollin/compose.yml`.
+4. Configure `/etc/caddy/Caddyfile` with the `ollin_forward_auth` snippet, `http://ollin.<DOMAIN>:8880`, and Caddy's `admin` API bound to the Docker bridge gateway IP (so **Ollin Core** can reach `http://host.docker.internal:2019` without exposing port `2019` publicly), then reload Caddy.
+5. Optionally install the `cloudflared` systemd service if `TUNNEL_TOKEN` is provided.
+6. Pull and start the **Ollin Core** Compose stack.
+
+If you prefer manual setup, follow the sections below.
+
 ## 1. Server prerequisites (Ubuntu)
 
 Install Docker Engine (with the Compose plugin), Caddy, and `cloudflared` on the Ubuntu host.

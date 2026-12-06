@@ -3,6 +3,14 @@
 # Using http:// on a localhost port keeps TLS termination at Cloudflare's edge
 # while preserving Host and X-Forwarded-* headers.
 
+# Bind Caddy's Admin API to the Docker bridge gateway IP (e.g. 172.17.0.1:2019)
+# so Ollin Core can reach http://host.docker.internal:2019 without public exposure.
+{
+	admin 172.17.0.1:2019 {
+		origins 127.0.0.1:2019 localhost:2019 172.17.0.1:2019 host.docker.internal:2019
+	}
+}
+
 # Reusable snippet for protecting modular or third-party subdomain apps with Ollin SSO.
 # Unauthenticated browser requests are redirected to ollin.<DOMAIN>/login?redirect=...;
 # unauthenticated API/XHR requests receive 401 Unauthorized.

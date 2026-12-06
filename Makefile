@@ -1,4 +1,4 @@
-.PHONY: all build build-web build-go dev test test-go test-web clean
+.PHONY: all build build-web build-go dev test test-go test-web test-scripts clean
 
 BINARY := bin/ollin
 
@@ -18,7 +18,10 @@ test-go: build-web
 test-web:
 	cd web && npm test
 
-test: test-go test-web
+test-scripts:
+	bash tests/host_scripts_test.sh
+
+test: test-go test-web test-scripts
 
 dev-web:
 	cd web && npm run dev
