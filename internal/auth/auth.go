@@ -601,7 +601,7 @@ func (h *Handler) recordSecurityAudit(ctx context.Context, actor *Member, actorU
 }
 
 func (h *Handler) setSessionCookie(w http.ResponseWriter, r *http.Request, value string, expires time.Time, maxAge int) {
-	http.SetCookie(w, &http.Cookie{
+	cookie := &http.Cookie{
 		Name:     SessionCookieName,
 		Value:    value,
 		Path:     "/",
@@ -610,7 +610,11 @@ func (h *Handler) setSessionCookie(w http.ResponseWriter, r *http.Request, value
 		HttpOnly: true,
 		SameSite: http.SameSiteLaxMode,
 		Secure:   isSecureRequest(r, h.cfg),
-	})
+	}
+	if domain := h.cfg.CookieDomain(); domain != "" {
+		cookie.Domain = domain
+	}
+	http.SetCookie(w, cookie)
 }
 
 func generateSessionToken() (raw string, hash string, err error) {

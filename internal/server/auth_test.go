@@ -180,6 +180,67 @@ func TestOriginEnforcementRejectsCrossOriginPost(t *testing.T) {
 	}
 }
 
+func TestMultiOriginEnforcement(t *testing.T) {
+	t.Run("accepts all production suite origins and rejects untrusted origin", func(t *testing.T) {
+		handler := setupTestApp(t, func(cfg *config.Config) {
+			cfg.Domain = "example.com"
+			cfg.Origin = "https://ollin.example.com"
+		})
+
+		for _, origin := range []string{
+			"https://ollin.example.com",
+			"https://notes.example.com",
+			"https://calendar.example.com",
+		} {
+			rec := postLogin(t, handler, "admin", "correct-horse-battery-staple", map[string]string{
+				"Origin": origin,
+			})
+			if rec.Code != http.StatusOK {
+				t.Fatalf("expected 200 for suite origin %s, got %d: %s", origin, rec.Code, rec.Body.String())
+			}
+		}
+
+		for _, badOrigin := range []string{
+			"https://evil.example.com",
+			"https://evil.com",
+		} {
+			rec := postLogin(t, handler, "admin", "correct-horse-battery-staple", map[string]string{
+				"Origin": badOrigin,
+			})
+			if rec.Code != http.StatusForbidden {
+				t.Fatalf("expected 403 for untrusted origin %s, got %d", badOrigin, rec.Code)
+			}
+		}
+	})
+
+	t.Run("accepts all localhost suite origins and rejects untrusted origin", func(t *testing.T) {
+		handler := setupTestApp(t, func(cfg *config.Config) {
+			cfg.Domain = "localhost"
+			cfg.Origin = "http://ollin.localhost:8080"
+		})
+
+		for _, origin := range []string{
+			"http://ollin.localhost:8080",
+			"http://notes.localhost:8080",
+			"http://calendar.localhost:8080",
+		} {
+			rec := postLogin(t, handler, "admin", "correct-horse-battery-staple", map[string]string{
+				"Origin": origin,
+			})
+			if rec.Code != http.StatusOK {
+				t.Fatalf("expected 200 for localhost suite origin %s, got %d: %s", origin, rec.Code, rec.Body.String())
+			}
+		}
+
+		rec := postLogin(t, handler, "admin", "correct-horse-battery-staple", map[string]string{
+			"Origin": "http://evil.localhost:8080",
+		})
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("expected 403 for untrusted origin, got %d", rec.Code)
+		}
+	})
+}
+
 func TestSessionMeAndLogout(t *testing.T) {
 	handler := setupTestApp(t)
 
@@ -239,6 +300,60 @@ func TestSessionMeAndLogout(t *testing.T) {
 	if afterRec.Code != http.StatusUnauthorized {
 		t.Fatalf("expected 401 after logout, got %d", afterRec.Code)
 	}
+}
+
+func TestDomainSessionCookieLoginAndLogout(t *testing.T) {
+	t.Run("production DOMAIN sets Domain=.example.com and Secure on login and logout", func(t *testing.T) {
+		handler := setupTestApp(t, func(cfg *config.Config) {
+			cfg.Domain = "example.com"
+			cfg.Origin = "https://ollin.example.com"
+		})
+
+		loginRec := postLogin(t, handler, "admin", "correct-horse-battery-staple", map[string]string{
+			"Origin": "https://ollin.example.com",
+		})
+		if loginRec.Code != http.StatusOK {
+			t.Fatalf("login expected 200, got %d: %s", loginRec.Code, loginRec.Body.String())
+		}
+
+		cookie := findSessionCookie(t, loginRec)
+		if cookie == nil || cookie.Domain != "example.com" || !cookie.HttpOnly || cookie.SameSite != http.SameSiteLaxMode || !cookie.Secure {
+			t.Fatalf("unexpected cookie attributes: %+v", cookie)
+		}
+
+		logoutReq := httptest.NewRequest(http.MethodPost, "/api/auth/logout", nil)
+		logoutReq.Header.Set("Origin", "https://ollin.example.com")
+		logoutReq.AddCookie(cookie)
+		logoutRec := httptest.NewRecorder()
+		handler.ServeHTTP(logoutRec, logoutReq)
+		if logoutRec.Code != http.StatusNoContent {
+			t.Fatalf("logout expected 204, got %d: %s", logoutRec.Code, logoutRec.Body.String())
+		}
+
+		cleared := findSessionCookie(t, logoutRec)
+		if cleared == nil || cleared.Domain != "example.com" || cleared.MaxAge >= 0 {
+			t.Fatalf("expected cleared cookie with Domain=example.com and MaxAge < 0, got %+v", cleared)
+		}
+	})
+
+	t.Run("localhost DOMAIN sets Domain=localhost without Secure", func(t *testing.T) {
+		handler := setupTestApp(t, func(cfg *config.Config) {
+			cfg.Domain = "localhost"
+			cfg.Origin = "http://ollin.localhost:8080"
+		})
+
+		loginRec := postLogin(t, handler, "admin", "correct-horse-battery-staple", map[string]string{
+			"Origin": "http://ollin.localhost:8080",
+		})
+		if loginRec.Code != http.StatusOK {
+			t.Fatalf("login expected 200, got %d: %s", loginRec.Code, loginRec.Body.String())
+		}
+
+		cookie := findSessionCookie(t, loginRec)
+		if cookie == nil || cookie.Domain != "localhost" || !cookie.HttpOnly || cookie.SameSite != http.SameSiteLaxMode || cookie.Secure {
+			t.Fatalf("unexpected cookie attributes: %+v", cookie)
+		}
+	})
 }
 
 func TestRevokeOtherSessions(t *testing.T) {

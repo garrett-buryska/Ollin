@@ -48,12 +48,16 @@ func (m webauthnMember) WebAuthnCredentials() []webauthn.Credential {
 func (h *Handler) newWebAuthn() (*webauthn.WebAuthn, error) {
 	rpID := strings.TrimSpace(h.cfg.RPID)
 	if rpID == "" {
-		rpID = config.DefaultRPID(h.cfg.Origin)
+		if d := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(h.cfg.Domain)), "."); d != "" {
+			rpID = d
+		} else {
+			rpID = config.DefaultRPID(h.cfg.Origin)
+		}
 	}
 	return webauthn.New(&webauthn.Config{
 		RPID:          rpID,
 		RPDisplayName: "Ollin",
-		RPOrigins:     []string{h.cfg.Origin},
+		RPOrigins:     h.cfg.EffectiveOrigins(),
 	})
 }
 

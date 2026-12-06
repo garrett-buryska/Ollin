@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"net"
 	"net/url"
 	"os"
 	"strconv"
@@ -10,10 +11,13 @@ import (
 	"github.com/joho/godotenv"
 )
 
+var suiteSubdomains = []string{"ollin", "notes", "calendar"}
+
 // Config holds runtime configuration for the Ollin server.
 type Config struct {
 	Addr               string
 	DatabaseURL        string
+	Domain             string
 	Origin             string
 	RPID               string
 	TrustProxy         bool
@@ -35,12 +39,26 @@ func Load() (Config, error) {
 		retentionDays = parsed
 	}
 
-	origin := envOrDefault("ORIGIN", "http://localhost:8080")
+	addr := envOrDefault("ADDR", ":8080")
+	domain := normalizeDomain(os.Getenv("DOMAIN"))
+
+	var origin string
+	var defaultRPID string
+	if domain != "" {
+		suite := deriveSuiteOrigins(domain, addr)
+		origin = envOrDefault("ORIGIN", suite[0])
+		defaultRPID = domain
+	} else {
+		origin = envOrDefault("ORIGIN", "http://localhost:8080")
+		defaultRPID = DefaultRPID(origin)
+	}
+
 	cfg := Config{
-		Addr:               envOrDefault("ADDR", ":8080"),
+		Addr:               addr,
 		DatabaseURL:        os.Getenv("DATABASE_URL"),
+		Domain:             domain,
 		Origin:             origin,
-		RPID:               envOrDefault("RP_ID", DefaultRPID(origin)),
+		RPID:               envOrDefault("RP_ID", defaultRPID),
 		TrustProxy:         strings.EqualFold(os.Getenv("TRUST_PROXY"), "true"),
 		AdminUsername:      os.Getenv("ADMIN_USERNAME"),
 		AdminPassword:      os.Getenv("ADMIN_PASSWORD"),
@@ -52,6 +70,67 @@ func Load() (Config, error) {
 	}
 
 	return cfg, nil
+}
+
+// CookieDomain returns the parent-domain cookie attribute (".<domain>") when Domain
+// is configured and is not a bare IP address, or "" for host-only cookies.
+func (c Config) CookieDomain() string {
+	d := normalizeDomain(c.Domain)
+	if d == "" || net.ParseIP(d) != nil {
+		return ""
+	}
+	return "." + d
+}
+
+// EffectiveOrigins returns all allowed origins for the configured suite or single-origin deployment.
+func (c Config) EffectiveOrigins() []string {
+	d := normalizeDomain(c.Domain)
+	if d == "" {
+		if c.Origin == "" {
+			return nil
+		}
+		return []string{c.Origin}
+	}
+
+	origins := deriveSuiteOrigins(d, c.Addr)
+	if c.Origin != "" && !containsFold(origins, c.Origin) {
+		origins = append(origins, c.Origin)
+	}
+	return origins
+}
+
+func normalizeDomain(raw string) string {
+	return strings.TrimPrefix(strings.ToLower(strings.TrimSpace(raw)), ".")
+}
+
+func deriveSuiteOrigins(domain, addr string) []string {
+	scheme := "https"
+	portSuffix := ""
+	if domain == "localhost" {
+		scheme = "http"
+		portSuffix = ":" + portFromAddr(addr)
+	}
+	origins := make([]string, 0, len(suiteSubdomains))
+	for _, sub := range suiteSubdomains {
+		origins = append(origins, fmt.Sprintf("%s://%s.%s%s", scheme, sub, domain, portSuffix))
+	}
+	return origins
+}
+
+func portFromAddr(addr string) string {
+	if _, port, err := net.SplitHostPort(strings.TrimSpace(addr)); err == nil && port != "" {
+		return port
+	}
+	return "8080"
+}
+
+func containsFold(items []string, target string) bool {
+	for _, item := range items {
+		if strings.EqualFold(item, target) {
+			return true
+		}
+	}
+	return false
 }
 
 // DefaultRPID derives a WebAuthn Relying Party ID from an origin URL, falling back to "localhost".
