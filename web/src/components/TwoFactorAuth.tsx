@@ -1,4 +1,5 @@
 import { FormEvent, useEffect, useState } from "react";
+import { requestJSON } from "../lib/webauthn";
 import { PasskeySettingsCard } from "./PasskeySettings";
 
 export interface Member {
@@ -16,17 +17,15 @@ interface TotpSetupData {
 }
 
 async function postJSON<T>(url: string, body: unknown, fallbackError: string): Promise<T> {
-  const res = await fetch(url, {
-    method: "POST",
-    credentials: "same-origin",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  });
-  if (!res.ok) {
-    const errBody = (await res.json().catch(() => ({}))) as { error?: string };
-    throw new Error(errBody.error ?? fallbackError);
-  }
-  return (await res.json()) as T;
+  return requestJSON<T>(
+    url,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    },
+    fallbackError,
+  );
 }
 
 function TotpQrCard({ setup, alt }: { setup: TotpSetupData; alt: string }) {

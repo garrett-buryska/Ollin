@@ -64,7 +64,7 @@ export function bufferToBase64url(buffer: ArrayBuffer): string {
   return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
 
-async function requestJSON<T>(url: string, init: RequestInit, fallbackError: string): Promise<T> {
+export async function requestJSON<T>(url: string, init: RequestInit, fallbackError: string): Promise<T> {
   const res = await fetch(url, {
     credentials: "same-origin",
     ...init,

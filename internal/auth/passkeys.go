@@ -5,10 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"net/url"
 	"strings"
 	"time"
 
+	"github.com/garrett-buryska/ollin/internal/config"
 	"github.com/go-webauthn/webauthn/protocol"
 	"github.com/go-webauthn/webauthn/webauthn"
 	"github.com/jackc/pgx/v5"
@@ -29,36 +29,72 @@ type webauthnMember struct {
 	credentials []webauthn.Credential
 }
 
-func (u webauthnMember) WebAuthnID() []byte {
-	return []byte(u.member.ID)
+func (m webauthnMember) WebAuthnID() []byte {
+	return []byte(m.member.ID)
 }
 
-func (u webauthnMember) WebAuthnName() string {
-	return u.member.Username
+func (m webauthnMember) WebAuthnName() string {
+	return m.member.Username
 }
 
-func (u webauthnMember) WebAuthnDisplayName() string {
-	return u.member.Username
+func (m webauthnMember) WebAuthnDisplayName() string {
+	return m.member.Username
 }
 
-func (u webauthnMember) WebAuthnCredentials() []webauthn.Credential {
-	return u.credentials
+func (m webauthnMember) WebAuthnCredentials() []webauthn.Credential {
+	return m.credentials
 }
 
 func (h *Handler) newWebAuthn() (*webauthn.WebAuthn, error) {
 	rpID := strings.TrimSpace(h.cfg.RPID)
 	if rpID == "" {
-		if u, err := url.Parse(h.cfg.Origin); err == nil && u.Hostname() != "" {
-			rpID = u.Hostname()
-		} else {
-			rpID = "localhost"
-		}
+		rpID = config.DefaultRPID(h.cfg.Origin)
 	}
 	return webauthn.New(&webauthn.Config{
 		RPID:          rpID,
 		RPDisplayName: "Ollin",
 		RPOrigins:     []string{h.cfg.Origin},
 	})
+}
+
+func (h *Handler) storeWebAuthnChallenge(ctx context.Context, memberID *string, kind string, sessionData *webauthn.SessionData) (string, error) {
+	sessionJSON, err := json.Marshal(sessionData)
+	if err != nil {
+		return "", err
+	}
+	var challengeID string
+	err = h.pool.QueryRow(ctx, `
+		INSERT INTO webauthn_challenges (member_id, kind, session_data, expires_at)
+		VALUES ($1, $2, $3, $4)
+		RETURNING id::text
+	`, memberID, kind, sessionJSON, time.Now().UTC().Add(challengeTTL)).Scan(&challengeID)
+	return challengeID, err
+}
+
+func (h *Handler) consumeWebAuthnChallenge(ctx context.Context, challengeID string, memberID *string, kind string) (webauthn.SessionData, error) {
+	var sessionJSON []byte
+	var err error
+	if memberID != nil {
+		err = h.pool.QueryRow(ctx, `
+			DELETE FROM webauthn_challenges
+			WHERE id = $1 AND member_id = $2 AND kind = $3 AND expires_at > now()
+			RETURNING session_data
+		`, challengeID, *memberID, kind).Scan(&sessionJSON)
+	} else {
+		err = h.pool.QueryRow(ctx, `
+			DELETE FROM webauthn_challenges
+			WHERE id = $1 AND kind = $2 AND expires_at > now()
+			RETURNING session_data
+		`, challengeID, kind).Scan(&sessionJSON)
+	}
+	if err != nil {
+		return webauthn.SessionData{}, err
+	}
+	var sessionData webauthn.SessionData
+	if err := json.Unmarshal(sessionJSON, &sessionData); err != nil {
+		return webauthn.SessionData{}, err
+	}
+	return sessionData, nil
 }
 
 func (h *Handler) loadMemberCredentials(ctx context.Context, memberID string) ([]webauthn.Credential, error) {
@@ -107,13 +143,13 @@ func (h *Handler) PasskeyRegisterBegin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	user := webauthnMember{
+	member := webauthnMember{
 		member:      info.Member,
 		credentials: creds,
 	}
 
 	creation, sessionData, err := wa.BeginRegistration(
-		user,
+		member,
 		webauthn.WithAuthenticatorSelection(protocol.AuthenticatorSelection{
 			ResidentKey:      protocol.ResidentKeyRequirementRequired,
 			UserVerification: protocol.VerificationPreferred,
@@ -124,18 +160,7 @@ func (h *Handler) PasskeyRegisterBegin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	sessionJSON, err := json.Marshal(sessionData)
-	if err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "failed to encode challenge")
-		return
-	}
-
-	var challengeID string
-	err = h.pool.QueryRow(r.Context(), `
-		INSERT INTO webauthn_challenges (member_id, kind, session_data, expires_at)
-		VALUES ($1, 'register', $2, $3)
-		RETURNING id::text
-	`, info.Member.ID, sessionJSON, time.Now().UTC().Add(challengeTTL)).Scan(&challengeID)
+	challengeID, err := h.storeWebAuthnChallenge(r.Context(), &info.Member.ID, "register", sessionData)
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "failed to store challenge")
 		return
@@ -178,24 +203,13 @@ func (h *Handler) PasskeyRegisterFinish(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	var sessionJSON []byte
-	err := h.pool.QueryRow(r.Context(), `
-		DELETE FROM webauthn_challenges
-		WHERE id = $1 AND member_id = $2 AND kind = 'register' AND expires_at > now()
-		RETURNING session_data
-	`, req.ChallengeID, info.Member.ID).Scan(&sessionJSON)
+	sessionData, err := h.consumeWebAuthnChallenge(r.Context(), req.ChallengeID, &info.Member.ID, "register")
 	if errors.Is(err, pgx.ErrNoRows) {
 		writeJSONError(w, http.StatusBadRequest, "invalid or expired challenge")
 		return
 	}
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "database error")
-		return
-	}
-
-	var sessionData webauthn.SessionData
-	if err := json.Unmarshal(sessionJSON, &sessionData); err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "failed to decode challenge")
 		return
 	}
 
@@ -329,18 +343,7 @@ func (h *Handler) PasskeyLoginBegin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	sessionJSON, err := json.Marshal(sessionData)
-	if err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "failed to encode challenge")
-		return
-	}
-
-	var challengeID string
-	err = h.pool.QueryRow(r.Context(), `
-		INSERT INTO webauthn_challenges (kind, session_data, expires_at)
-		VALUES ('login', $1, $2)
-		RETURNING id::text
-	`, sessionJSON, time.Now().UTC().Add(challengeTTL)).Scan(&challengeID)
+	challengeID, err := h.storeWebAuthnChallenge(r.Context(), nil, "login", sessionData)
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "failed to store challenge")
 		return
@@ -367,24 +370,13 @@ func (h *Handler) PasskeyLoginFinish(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var sessionJSON []byte
-	err := h.pool.QueryRow(r.Context(), `
-		DELETE FROM webauthn_challenges
-		WHERE id = $1 AND kind = 'login' AND expires_at > now()
-		RETURNING session_data
-	`, req.ChallengeID).Scan(&sessionJSON)
+	sessionData, err := h.consumeWebAuthnChallenge(r.Context(), req.ChallengeID, nil, "login")
 	if errors.Is(err, pgx.ErrNoRows) {
 		writeJSONError(w, http.StatusBadRequest, "invalid or expired challenge")
 		return
 	}
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "database error")
-		return
-	}
-
-	var sessionData webauthn.SessionData
-	if err := json.Unmarshal(sessionJSON, &sessionData); err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "failed to decode challenge")
 		return
 	}
 
@@ -401,7 +393,7 @@ func (h *Handler) PasskeyLoginFinish(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var matchedMember Member
-	user, cred, err := wa.ValidatePasskeyLogin(func(rawID, userHandle []byte) (webauthn.User, error) {
+	verifiedMember, cred, err := wa.ValidatePasskeyLogin(func(rawID, userHandle []byte) (webauthn.User, error) {
 		var m Member
 		err := h.pool.QueryRow(r.Context(), `
 			SELECT m.id::text, m.username, m.role
@@ -422,7 +414,7 @@ func (h *Handler) PasskeyLoginFinish(w http.ResponseWriter, r *http.Request) {
 		matchedMember = m
 		return webauthnMember{member: m, credentials: creds}, nil
 	}, sessionData, parsed)
-	if err != nil || user == nil || cred == nil {
+	if err != nil || verifiedMember == nil || cred == nil {
 		writeJSONError(w, http.StatusUnauthorized, "passkey authentication failed")
 		return
 	}
