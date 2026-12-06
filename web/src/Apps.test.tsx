@@ -288,7 +288,16 @@ describe("Apps Admin & Member Launcher", () => {
         return new Response(JSON.stringify({ app: { ...runningApp, status: "running" } }), { status: 200 });
       }
       if (url === "/api/admin/apps/app-1/update" && init?.method === "POST") {
-        return new Response(JSON.stringify({ app: { ...runningApp, status: "running" } }), { status: 200 });
+        return new Response(
+          JSON.stringify({ app: { ...runningApp, status: "running", previous_image: "traefik/whoami@sha256:old" } }),
+          { status: 200 },
+        );
+      }
+      if (url === "/api/admin/apps/app-1/rollback" && init?.method === "POST") {
+        return new Response(
+          JSON.stringify({ app: { ...runningApp, status: "running", previous_image: "" } }),
+          { status: 200 },
+        );
       }
       if (url === "/api/admin/apps/app-1/env" && init?.method === "PUT") {
         return new Response(
@@ -326,7 +335,11 @@ describe("Apps Admin & Member Launcher", () => {
     expect(await screen.findByText("running")).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: /^restart$/i }));
+    expect(screen.queryByRole("button", { name: /^rollback$/i })).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: /^update$/i }));
+    expect(await screen.findByRole("button", { name: /^rollback$/i })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /^rollback$/i }));
+    expect(screen.queryByRole("button", { name: /^rollback$/i })).not.toBeInTheDocument();
 
     // Edit Env
     await user.click(screen.getByRole("button", { name: /^env$/i }));

@@ -137,7 +137,7 @@ func TestHTTPDockerClientRestartInspectLogs(t *testing.T) {
 			w.WriteHeader(http.StatusNoContent)
 		case r.Method == http.MethodGet && r.URL.Path == "/containers/ctr-1/json":
 			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write([]byte(`{"State":{"Status":"running","Running":true,"ExitCode":0,"StartedAt":"2026-12-06T00:00:00Z"}}`))
+			_, _ = w.Write([]byte(`{"Image":"sha256:old-digest-123","State":{"Status":"running","Running":true,"ExitCode":0,"StartedAt":"2026-12-06T00:00:00Z"}}`))
 		case r.Method == http.MethodGet && r.URL.Path == "/containers/ctr-1/logs":
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write(logStream)
@@ -157,7 +157,7 @@ func TestHTTPDockerClientRestartInspectLogs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("InspectContainer: %v", err)
 	}
-	if status.State != "running" || !status.Running || status.ExitCode != 0 || status.StartedAt != "2026-12-06T00:00:00Z" {
+	if status.State != "running" || !status.Running || status.ExitCode != 0 || status.StartedAt != "2026-12-06T00:00:00Z" || status.Image != "sha256:old-digest-123" {
 		t.Fatalf("status = %+v", status)
 	}
 
@@ -174,6 +174,30 @@ func TestHTTPDockerClientRestartInspectLogs(t *testing.T) {
 	}
 	if !strings.Contains(requests[2], "tail=50") {
 		t.Fatalf("logs request = %q, expected tail=50", requests[2])
+	}
+}
+
+func TestHTTPDockerClientInspectImage(t *testing.T) {
+	httpClient := handlerClient(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/images/ghcr.io/example/app:latest/json":
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"Id":"sha256:abc123","RepoDigests":["ghcr.io/example/app@sha256:deadbeef"]}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+
+	client := apps.NewHTTPDockerClientWithHTTP(httpClient, "http://docker.local")
+	info, err := client.InspectImage(context.Background(), "ghcr.io/example/app:latest")
+	if err != nil {
+		t.Fatalf("InspectImage: %v", err)
+	}
+	if info.ID != "sha256:abc123" {
+		t.Fatalf("ID = %q, want sha256:abc123", info.ID)
+	}
+	if len(info.RepoDigests) != 1 || info.RepoDigests[0] != "ghcr.io/example/app@sha256:deadbeef" {
+		t.Fatalf("RepoDigests = %v, want [ghcr.io/example/app@sha256:deadbeef]", info.RepoDigests)
 	}
 }
 

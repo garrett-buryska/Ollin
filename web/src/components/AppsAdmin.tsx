@@ -8,6 +8,7 @@ export type AttachedApp = {
   description?: string;
   version?: string;
   image: string;
+  previous_image?: string;
   source_type: string;
   host_port: number;
   container_port: number;
@@ -334,7 +335,7 @@ export function AppsAdmin({ onBack }: AppsAdminProps) {
     }
   }
 
-  function handleLifecycleAction(appId: string, action: "start" | "stop" | "restart" | "update") {
+  function handleLifecycleAction(appId: string, action: "start" | "stop" | "restart" | "update" | "rollback") {
     return runAppMutation(
       appId,
       `/api/admin/apps/${encodeURIComponent(appId)}/${action}`,
@@ -801,6 +802,16 @@ export function AppsAdmin({ onBack }: AppsAdminProps) {
                     >
                       Update
                     </button>
+                    {app.previous_image ? (
+                      <button
+                        type="button"
+                        disabled={busyAppId === app.id}
+                        onClick={() => handleLifecycleAction(app.id, "rollback")}
+                        className="rounded-lg border border-amber-300 px-3 py-1.5 text-sm font-medium text-amber-800 hover:bg-amber-50 disabled:opacity-50"
+                      >
+                        Rollback
+                      </button>
+                    ) : null}
                     <button
                       type="button"
                       onClick={() =>

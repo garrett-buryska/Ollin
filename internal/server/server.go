@@ -96,6 +96,7 @@ func NewWithDeps(pool *pgxpool.Pool, cfg config.Config, deps Deps) http.Handler 
 	mux.HandleFunc("POST /api/admin/apps/{id}/stop", appsMgr.AdminStopHandler(requireAdmin))
 	mux.HandleFunc("POST /api/admin/apps/{id}/restart", appsMgr.AdminRestartHandler(requireAdmin))
 	mux.HandleFunc("POST /api/admin/apps/{id}/update", appsMgr.AdminUpdateHandler(requireAdmin))
+	mux.HandleFunc("POST /api/admin/apps/{id}/rollback", appsMgr.AdminRollbackHandler(requireAdmin))
 	mux.HandleFunc("PUT /api/admin/apps/{id}/env", appsMgr.AdminUpdateEnvHandler(requireAdmin))
 	mux.HandleFunc("GET /api/admin/apps/{id}/status", appsMgr.AdminStatusHandler(requireAdmin))
 	mux.HandleFunc("GET /api/admin/apps/{id}/logs", appsMgr.AdminLogsHandler(requireAdmin))

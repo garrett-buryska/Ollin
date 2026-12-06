@@ -45,7 +45,7 @@ const (
 	AuthModeHeaders   AuthMode = "headers"
 )
 
-const appColumns = `id::text, slug, subdomain, name, description, version, image, source_type,
+const appColumns = `id::text, slug, subdomain, name, description, version, image, previous_image, source_type,
 	manifest_url, container_id, host_port, container_port, healthcheck,
 	database_name, database_user, auth_mode, env_config, volumes, status, created_at, updated_at`
 
@@ -73,6 +73,7 @@ type App struct {
 	Description   string            `json:"description,omitempty"`
 	Version       string            `json:"version,omitempty"`
 	Image         string            `json:"image"`
+	PreviousImage string            `json:"previous_image,omitempty"`
 	SourceType    string            `json:"source_type"`
 	ManifestURL   string            `json:"manifest_url,omitempty"`
 	ContainerID   string            `json:"container_id,omitempty"`
@@ -138,13 +139,15 @@ type attachSpec struct {
 
 // Manager orchestrates App persistence, Docker containers, and Caddy routes.
 type Manager struct {
-	pool             *pgxpool.Pool
-	cfg              config.Config
-	docker           DockerClient
-	caddy            CaddyClient
-	audit            *audit.Store
-	HTTP             *http.Client
-	GitHubRawBaseURL string
+	pool                *pgxpool.Pool
+	cfg                 config.Config
+	docker              DockerClient
+	caddy               CaddyClient
+	audit               *audit.Store
+	HTTP                *http.Client
+	GitHubRawBaseURL    string
+	HealthcheckTimeout  time.Duration
+	HealthcheckInterval time.Duration
 }
 
 // NewManager constructs an Apps Manager backed by PostgreSQL, Docker, and Caddy.
@@ -580,15 +583,47 @@ func (m *Manager) Update(ctx context.Context, actor Actor, appID string) (App, e
 	if err != nil {
 		return App{}, err
 	}
+
+	previousImage := m.captureImmutableImage(ctx, app)
+
 	if m.docker != nil {
 		if err := m.docker.PullImage(ctx, app.Image); err != nil {
 			return App{}, fmt.Errorf("%w: pull image: %v", errOrchestration, err)
 		}
 	}
 
-	updated, err := m.recreateContainer(ctx, app, app.EnvConfig, app.Status == StatusRunning)
+	wasRunning := app.Status == StatusRunning
+	updated, err := m.recreateContainerWithImage(ctx, app, app.Image, app.EnvConfig, wasRunning)
+	if err == nil && wasRunning && m.docker != nil {
+		err = m.waitForAppHealthy(ctx, updated)
+	}
 	if err != nil {
-		return App{}, err
+		restoreTarget := app
+		if updated.ContainerID != "" {
+			restoreTarget.ContainerID = updated.ContainerID
+		} else {
+			// Clear ContainerID if recreateContainer already removed the old container and cleared DB state.
+			if current, getErr := m.getAppByID(context.Background(), app.ID); getErr == nil {
+				restoreTarget.ContainerID = current.ContainerID
+			}
+		}
+		if _, restoreErr := m.recreateContainerWithImage(context.Background(), restoreTarget, previousImage, app.EnvConfig, wasRunning); restoreErr != nil {
+			return App{}, fmt.Errorf("%w: update failed (%v) and restore failed (%v)", errOrchestration, err, restoreErr)
+		}
+		return App{}, fmt.Errorf("%w: update failed (restored previous container): %v", errOrchestration, err)
+	}
+
+	if previousImage != "" {
+		row := m.pool.QueryRow(ctx, `
+			UPDATE installed_apps
+			SET previous_image = $2, updated_at = now()
+			WHERE id = $1
+			RETURNING `+appColumns, updated.ID, previousImage)
+		if saved, err := m.scanApp(row); err == nil {
+			updated = saved
+		} else {
+			return App{}, err
+		}
 	}
 
 	_ = m.audit.Record(ctx, audit.Input{
@@ -600,14 +635,155 @@ func (m *Manager) Update(ctx context.Context, actor Actor, appID string) (App, e
 		TargetID:      updated.ID,
 		TargetLabel:   updated.Subdomain,
 		Metadata: map[string]any{
-			"image": updated.Image,
+			"image":          updated.Image,
+			"previous_image": updated.PreviousImage,
 		},
 	})
 
 	return updated, nil
 }
 
+// Rollback reverts an App's container to its captured previous_image, reconciles its Caddy route, and records an Audit Entry.
+func (m *Manager) Rollback(ctx context.Context, actor Actor, appID string) (App, error) {
+	app, err := m.getAppByID(ctx, appID)
+	if err != nil {
+		return App{}, err
+	}
+	if strings.TrimSpace(app.PreviousImage) == "" {
+		return App{}, fmt.Errorf("%w: no previous image available for rollback", errConflict)
+	}
+
+	startAfterCreate := app.Status != StatusStopped
+	updated, err := m.recreateContainerWithImage(ctx, app, app.PreviousImage, app.EnvConfig, startAfterCreate)
+	if err != nil {
+		return App{}, err
+	}
+
+	row := m.pool.QueryRow(ctx, `
+		UPDATE installed_apps
+		SET previous_image = '', updated_at = now()
+		WHERE id = $1
+		RETURNING `+appColumns, updated.ID)
+	updated, err = m.scanApp(row)
+	if err != nil {
+		return App{}, err
+	}
+
+	_ = m.audit.Record(ctx, audit.Input{
+		ActorID:       &actor.ID,
+		ActorUsername: actor.Username,
+		Category:      audit.CategorySecurity,
+		Action:        "admin.app.rollback",
+		TargetType:    "app",
+		TargetID:      updated.ID,
+		TargetLabel:   updated.Subdomain,
+		Metadata: map[string]any{
+			"image":          updated.Image,
+			"previous_image": app.PreviousImage,
+		},
+	})
+
+	return updated, nil
+}
+
+func (m *Manager) waitForAppHealthy(ctx context.Context, app App) error {
+	if m.docker != nil && app.ContainerID != "" {
+		status, err := m.docker.InspectContainer(ctx, app.ContainerID)
+		if err != nil {
+			return fmt.Errorf("inspect container: %w", err)
+		}
+		if !status.Running && status.State != "" {
+			return fmt.Errorf("container is not running (state=%s, exit_code=%d)", status.State, status.ExitCode)
+		}
+	}
+	if app.Healthcheck == "" {
+		return nil
+	}
+
+	timeout := m.HealthcheckTimeout
+	if timeout <= 0 {
+		timeout = 30 * time.Second
+	}
+	interval := m.HealthcheckInterval
+	if interval <= 0 {
+		interval = 250 * time.Millisecond
+	}
+
+	healthURL := fmt.Sprintf("http://127.0.0.1:%d%s", app.HostPort, app.Healthcheck)
+	deadline := time.Now().Add(timeout)
+	var lastErr error
+
+	for {
+		if m.docker != nil && app.ContainerID != "" {
+			if status, err := m.docker.InspectContainer(ctx, app.ContainerID); err == nil && !status.Running && status.State != "" {
+				return fmt.Errorf("container exited during healthcheck (state=%s, exit_code=%d)", status.State, status.ExitCode)
+			}
+		}
+
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, healthURL, nil)
+		if err != nil {
+			return err
+		}
+		resp, err := m.httpClient().Do(req)
+		if err == nil {
+			_ = resp.Body.Close()
+			if resp.StatusCode >= 200 && resp.StatusCode < 400 {
+				return nil
+			}
+			lastErr = fmt.Errorf("healthcheck %s returned status %d", app.Healthcheck, resp.StatusCode)
+		} else {
+			lastErr = fmt.Errorf("healthcheck %s: %w", app.Healthcheck, err)
+		}
+
+		if time.Now().After(deadline) {
+			return lastErr
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(interval):
+		}
+	}
+}
+
+func (m *Manager) captureImmutableImage(ctx context.Context, app App) string {
+	if m.docker == nil {
+		return app.Image
+	}
+	var candidate string
+	if app.ContainerID != "" {
+		if status, err := m.docker.InspectContainer(ctx, app.ContainerID); err == nil && status.Image != "" {
+			candidate = status.Image
+		}
+	}
+	lookupRef := candidate
+	if lookupRef == "" {
+		lookupRef = app.Image
+	}
+	if info, err := m.docker.InspectImage(ctx, lookupRef); err == nil {
+		for _, digest := range info.RepoDigests {
+			if digest != "" {
+				return digest
+			}
+		}
+		if info.ID != "" {
+			return info.ID
+		}
+	}
+	if candidate != "" {
+		return candidate
+	}
+	return app.Image
+}
+
 func (m *Manager) recreateContainer(ctx context.Context, app App, env map[string]string, startAfterCreate bool) (App, error) {
+	return m.recreateContainerWithImage(ctx, app, app.Image, env, startAfterCreate)
+}
+
+func (m *Manager) recreateContainerWithImage(ctx context.Context, app App, image string, env map[string]string, startAfterCreate bool) (App, error) {
+	if image == "" {
+		image = app.Image
+	}
 	rawToken, tokenHash, err := generateAppToken()
 	if err != nil {
 		return App{}, fmt.Errorf("%w: generate app token: %v", errOrchestration, err)
@@ -648,7 +824,7 @@ func (m *Manager) recreateContainer(ctx context.Context, app App, env map[string
 		containerEnv := buildContainerEnv(env, dbURL, m.cfg.CoreURL(), rawToken)
 		spec := ContainerSpec{
 			Name:          "ollin-app-" + app.Subdomain,
-			Image:         app.Image,
+			Image:         image,
 			HostPort:      app.HostPort,
 			ContainerPort: app.ContainerPort,
 			Env:           formatEnvSlice(containerEnv),
@@ -857,7 +1033,7 @@ func (m *Manager) scanApp(row pgx.Row) (App, error) {
 	var envRaw, volRaw []byte
 	if err := row.Scan(
 		&app.ID, &app.Slug, &app.Subdomain, &app.Name, &app.Description, &app.Version,
-		&app.Image, &app.SourceType, &app.ManifestURL, &app.ContainerID, &app.HostPort,
+		&app.Image, &app.PreviousImage, &app.SourceType, &app.ManifestURL, &app.ContainerID, &app.HostPort,
 		&app.ContainerPort, &app.Healthcheck, &app.DatabaseName, &app.DatabaseUser,
 		&app.AuthMode, &envRaw, &volRaw,
 		&app.Status, &app.CreatedAt, &app.UpdatedAt,

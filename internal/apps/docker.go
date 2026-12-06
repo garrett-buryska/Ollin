@@ -27,10 +27,17 @@ type ContainerSpec struct {
 
 // ContainerStatus describes the live runtime state of a Docker container.
 type ContainerStatus struct {
+	Image     string `json:"image,omitempty"`
 	State     string `json:"state"`
 	Running   bool   `json:"running"`
 	ExitCode  int    `json:"exit_code"`
 	StartedAt string `json:"started_at,omitempty"`
+}
+
+// ImageInfo describes immutable identifiers for a local Docker image.
+type ImageInfo struct {
+	ID          string   `json:"id"`
+	RepoDigests []string `json:"repo_digests,omitempty"`
 }
 
 // DockerClient abstracts Docker Engine container lifecycle operations.
@@ -41,6 +48,7 @@ type DockerClient interface {
 	StopContainer(ctx context.Context, containerID string) error
 	RestartContainer(ctx context.Context, containerID string) error
 	InspectContainer(ctx context.Context, containerID string) (ContainerStatus, error)
+	InspectImage(ctx context.Context, imageRef string) (ImageInfo, error)
 	ContainerLogs(ctx context.Context, containerID string, tail int) (string, error)
 	RemoveContainer(ctx context.Context, containerID string) error
 	RemoveVolume(ctx context.Context, volumeName string) error
@@ -199,6 +207,7 @@ func (c *HTTPDockerClient) InspectContainer(ctx context.Context, containerID str
 	defer func() { _ = resp.Body.Close() }()
 
 	var raw struct {
+		Image string `json:"Image"`
 		State struct {
 			Status    string `json:"Status"`
 			Running   bool   `json:"Running"`
@@ -210,10 +219,38 @@ func (c *HTTPDockerClient) InspectContainer(ctx context.Context, containerID str
 		return ContainerStatus{}, fmt.Errorf("docker inspect container: invalid response: %w", err)
 	}
 	return ContainerStatus{
+		Image:     raw.Image,
 		State:     raw.State.Status,
 		Running:   raw.State.Running,
 		ExitCode:  raw.State.ExitCode,
 		StartedAt: raw.State.StartedAt,
+	}, nil
+}
+
+// InspectImage fetches immutable image metadata (ID and RepoDigests) for a local Docker image.
+func (c *HTTPDockerClient) InspectImage(ctx context.Context, imageRef string) (ImageInfo, error) {
+	if strings.TrimSpace(imageRef) == "" {
+		return ImageInfo{}, nil
+	}
+	resp, err := c.get(ctx, "/images/"+strings.TrimLeft(imageRef, "/")+"/json", "inspect image", true)
+	if err != nil {
+		return ImageInfo{}, err
+	}
+	if resp == nil {
+		return ImageInfo{}, nil
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	var raw struct {
+		ID          string   `json:"Id"`
+		RepoDigests []string `json:"RepoDigests"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&raw); err != nil {
+		return ImageInfo{}, fmt.Errorf("docker inspect image: invalid response: %w", err)
+	}
+	return ImageInfo{
+		ID:          raw.ID,
+		RepoDigests: raw.RepoDigests,
 	}, nil
 }
 

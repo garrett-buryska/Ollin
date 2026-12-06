@@ -114,6 +114,11 @@ func (m *Manager) AdminUpdateHandler(requireAdmin AuthFunc) http.HandlerFunc {
 	return m.appActionHandler(requireAdmin, "failed to update app", m.Update)
 }
 
+// AdminRollbackHandler handles POST /api/admin/apps/{id}/rollback.
+func (m *Manager) AdminRollbackHandler(requireAdmin AuthFunc) http.HandlerFunc {
+	return m.appActionHandler(requireAdmin, "failed to rollback app", m.Rollback)
+}
+
 // AdminUpdateEnvHandler handles PUT /api/admin/apps/{id}/env.
 func (m *Manager) AdminUpdateEnvHandler(requireAdmin AuthFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
