@@ -215,6 +215,7 @@ write_caddyfile() {
 # Bind Caddy's Admin API to the Docker bridge gateway IP so Ollin Core can
 # reach http://host.docker.internal:2019 without exposing port 2019 publicly.
 {
+	auto_https off
 	admin ${bridge_gw}:2019 {
 		origins 127.0.0.1:2019 localhost:2019 ${bridge_gw}:2019 host.docker.internal:2019
 	}

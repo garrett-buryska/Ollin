@@ -299,6 +299,7 @@ func (m *Manager) attachNormalized(ctx context.Context, actor Actor, in attachSp
 		ContainerPort: in.ContainerPort,
 		Env:           formatEnvSlice(containerEnv),
 		Binds:         in.Volumes,
+		Network:       m.cfg.AppNetwork,
 	}
 	containerID, err := m.docker.CreateContainer(ctx, containerSpec)
 	if err != nil {
@@ -904,6 +905,7 @@ func (m *Manager) recreateContainer(ctx context.Context, app App, image string, 
 			ContainerPort: app.ContainerPort,
 			Env:           formatEnvSlice(containerEnv),
 			Binds:         app.Volumes,
+			Network:       m.cfg.AppNetwork,
 		}
 		newContainerID, err = m.docker.CreateContainer(ctx, spec)
 		if err != nil {

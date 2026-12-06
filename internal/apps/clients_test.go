@@ -70,6 +70,7 @@ func TestHTTPDockerClientLifecycle(t *testing.T) {
 		ContainerPort: 80,
 		Env:           []string{"FOO=bar"},
 		Binds:         []string{"/host/data:/data"},
+		Network:       "ollin_net",
 	})
 	if err != nil {
 		t.Fatalf("CreateContainer: %v", err)
@@ -103,6 +104,9 @@ func TestHTTPDockerClientLifecycle(t *testing.T) {
 	binding := bindings[0].(map[string]any)
 	if binding["HostIp"] != "127.0.0.1" || binding["HostPort"] != "8081" {
 		t.Fatalf("binding = %v, want 127.0.0.1:8081", binding)
+	}
+	if hostCfg["NetworkMode"] != "ollin_net" {
+		t.Fatalf("NetworkMode = %v, want ollin_net so Apps can resolve postgres by service name", hostCfg["NetworkMode"])
 	}
 }
 

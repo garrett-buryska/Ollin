@@ -160,6 +160,7 @@ EOF
   local caddy_content
   caddy_content="$(cat "$caddyfile")"
   assert_contains "$caddy_content" "admin 172.17.0.1:2019" "Caddyfile admin listener on bridge gateway"
+  assert_contains "$caddy_content" "auto_https off" "Caddyfile must disable auto HTTPS (Cloudflare terminates TLS; Admin API-added App hosts must not switch :8880 to TLS)"
   assert_contains "$caddy_content" "host.docker.internal:2019" "Caddyfile admin allowed origin"
   assert_contains "$caddy_content" "(ollin_forward_auth)" "Caddyfile ollin_forward_auth snippet"
   assert_contains "$caddy_content" "http://ollin.home.example.com:8880" "Caddyfile ollin site block"

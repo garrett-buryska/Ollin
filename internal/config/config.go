@@ -28,6 +28,7 @@ type Config struct {
 	DockerSocket       string
 	CaddyAdminURL      string
 	CoreInternalURL    string
+	AppNetwork         string
 	CatalogURL         string
 }
 
@@ -71,6 +72,7 @@ func Load() (Config, error) {
 		DockerSocket:       envOrDefault("DOCKER_SOCKET", "/var/run/docker.sock"),
 		CaddyAdminURL:      strings.TrimRight(envOrDefault("CADDY_ADMIN_URL", "http://host.docker.internal:2019"), "/"),
 		CoreInternalURL:    strings.TrimRight(os.Getenv("OLLIN_CORE_URL"), "/"),
+		AppNetwork:         strings.TrimSpace(os.Getenv("APP_DOCKER_NETWORK")),
 		CatalogURL:         strings.TrimSpace(os.Getenv("CATALOG_URL")),
 	}
 

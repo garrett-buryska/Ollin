@@ -23,6 +23,8 @@ type ContainerSpec struct {
 	ContainerPort int
 	Env           []string
 	Binds         []string
+	// Network is an optional Docker network to join (so Apps can reach postgres/ollin by service name).
+	Network string
 }
 
 // ContainerStatus describes the live runtime state of a Docker container.
@@ -143,6 +145,10 @@ func (c *HTTPDockerClient) CreateContainer(ctx context.Context, spec ContainerSp
 			"ExtraHosts":    []string{"host.docker.internal:host-gateway"},
 			"RestartPolicy": map[string]string{"Name": "unless-stopped"},
 		},
+	}
+
+	if spec.Network != "" {
+		payload["HostConfig"].(map[string]any)["NetworkMode"] = spec.Network
 	}
 
 	body, err := json.Marshal(payload)
