@@ -17,6 +17,7 @@ type Category string
 
 const (
 	CategorySecurity Category = "security"
+	CategoryApp      Category = "app"
 )
 
 // Entry represents an immutable Audit Entry stored in PostgreSQL.
@@ -31,6 +32,7 @@ type Entry struct {
 	TargetID      string         `json:"target_id,omitempty"`
 	TargetLabel   string         `json:"target_label,omitempty"`
 	Visibility    string         `json:"visibility,omitempty"`
+	AppSlug       string         `json:"app_slug,omitempty"`
 	Metadata      map[string]any `json:"metadata,omitempty"`
 }
 
@@ -44,6 +46,7 @@ type Input struct {
 	TargetID      string
 	TargetLabel   string
 	Visibility    string
+	AppSlug       string
 	Metadata      map[string]any
 }
 
@@ -80,11 +83,11 @@ func (s *Store) RecordAt(ctx context.Context, in Input, createdAt time.Time) err
 	_, err = s.pool.Exec(ctx, `
 		INSERT INTO audit_entries (
 			created_at, actor_id, actor_username, category, action,
-			target_type, target_id, target_label, visibility, metadata
+			target_type, target_id, target_label, visibility, app_slug, metadata
 		)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
 	`, createdAt.UTC(), in.ActorID, in.ActorUsername, string(in.Category), in.Action,
-		in.TargetType, in.TargetID, in.TargetLabel, in.Visibility, metaJSON)
+		in.TargetType, in.TargetID, in.TargetLabel, in.Visibility, in.AppSlug, metaJSON)
 	if err != nil {
 		return fmt.Errorf("insert audit entry: %w", err)
 	}
@@ -118,6 +121,7 @@ type ListFilter struct {
 	ActorID    string
 	TargetType string
 	TargetID   string
+	AppSlug    string
 	Limit      int
 	Offset     int
 }
@@ -165,6 +169,9 @@ func (s *Store) List(ctx context.Context, actor Actor, f ListFilter) ([]Entry, e
 	if f.TargetID != "" {
 		conds = append(conds, "a.target_id = "+addArg(f.TargetID))
 	}
+	if f.AppSlug != "" {
+		conds = append(conds, "a.app_slug = "+addArg(f.AppSlug))
+	}
 
 	whereClause := ""
 	if len(conds) > 0 {
@@ -176,7 +183,7 @@ func (s *Store) List(ctx context.Context, actor Actor, f ListFilter) ([]Entry, e
 	query := fmt.Sprintf(`
 		SELECT a.id::text, a.created_at, a.actor_id::text, a.actor_username,
 		       a.category, a.action, a.target_type, a.target_id, a.target_label,
-		       a.visibility, a.metadata
+		       a.visibility, a.app_slug, a.metadata
 		FROM audit_entries a
 		%s
 		ORDER BY a.created_at DESC, a.id DESC
@@ -196,7 +203,7 @@ func (s *Store) List(ctx context.Context, actor Actor, f ListFilter) ([]Entry, e
 		if err := rows.Scan(
 			&e.ID, &e.CreatedAt, &e.ActorID, &e.ActorUsername,
 			&e.Category, &e.Action, &e.TargetType, &e.TargetID, &e.TargetLabel,
-			&e.Visibility, &metaRaw,
+			&e.Visibility, &e.AppSlug, &metaRaw,
 		); err != nil {
 			return nil, fmt.Errorf("scan audit entry: %w", err)
 		}
@@ -229,6 +236,7 @@ func (s *Store) ListHandler(requireAuth func(http.ResponseWriter, *http.Request)
 			ActorID:    strings.TrimSpace(q.Get("actor_id")),
 			TargetType: strings.TrimSpace(q.Get("target_type")),
 			TargetID:   strings.TrimSpace(q.Get("target_id")),
+			AppSlug:    strings.TrimSpace(q.Get("app_slug")),
 			Limit:      limit,
 			Offset:     offset,
 		})

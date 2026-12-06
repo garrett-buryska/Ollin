@@ -120,6 +120,7 @@ func (c *HTTPDockerClient) CreateContainer(ctx context.Context, spec ContainerSp
 				},
 			},
 			"Binds":         spec.Binds,
+			"ExtraHosts":    []string{"host.docker.internal:host-gateway"},
 			"RestartPolicy": map[string]string{"Name": "unless-stopped"},
 		},
 	}

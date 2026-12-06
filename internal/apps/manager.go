@@ -2,6 +2,10 @@ package apps
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -135,7 +139,12 @@ func (m *Manager) AttachRawOCI(ctx context.Context, actor Actor, in AttachRawOCI
 		return App{}, fmt.Errorf("%w: %v", errValidation, err)
 	}
 
-	appID, hostPort, err := m.insertPullingApp(ctx, norm)
+	rawToken, tokenHash, err := generateAppToken()
+	if err != nil {
+		return App{}, fmt.Errorf("%w: generate app token: %v", errOrchestration, err)
+	}
+
+	appID, hostPort, err := m.insertPullingApp(ctx, norm, tokenHash)
 	if err != nil {
 		return App{}, err
 	}
@@ -166,12 +175,14 @@ func (m *Manager) AttachRawOCI(ctx context.Context, actor Actor, in AttachRawOCI
 	}
 
 	containerEnv := maps.Clone(norm.Env)
+	if containerEnv == nil {
+		containerEnv = make(map[string]string)
+	}
 	if prov.DatabaseURL != "" {
-		if containerEnv == nil {
-			containerEnv = make(map[string]string)
-		}
 		containerEnv["DATABASE_URL"] = prov.DatabaseURL
 	}
+	containerEnv["OLLIN_CORE_URL"] = m.cfg.CoreURL()
+	containerEnv["OLLIN_APP_TOKEN"] = rawToken
 
 	spec := ContainerSpec{
 		Name:          "ollin-app-" + norm.Subdomain,
@@ -361,7 +372,7 @@ func (m *Manager) ReconcileRoutes(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-func (m *Manager) insertPullingApp(ctx context.Context, in AttachRawOCIInput) (string, int, error) {
+func (m *Manager) insertPullingApp(ctx context.Context, in AttachRawOCIInput, tokenHash string) (string, int, error) {
 	tx, err := m.pool.Begin(ctx)
 	if err != nil {
 		return "", 0, err
@@ -391,11 +402,11 @@ func (m *Manager) insertPullingApp(ctx context.Context, in AttachRawOCIInput) (s
 	err = tx.QueryRow(ctx, `
 		INSERT INTO installed_apps (
 			slug, subdomain, name, image, source_type, host_port, container_port,
-			auth_mode, env_config, volumes, status
+			auth_mode, env_config, volumes, app_token_hash, status
 		)
-		VALUES ($1, $2, $3, $4, 'oci', $5, $6, $7, $8, $9, $10)
+		VALUES ($1, $2, $3, $4, 'oci', $5, $6, $7, $8, $9, $10, $11)
 		RETURNING id::text
-	`, in.Subdomain, in.Subdomain, in.Name, in.Image, hostPort, in.ContainerPort, string(in.AuthMode), envJSON, volJSON, string(StatusPulling)).Scan(&id)
+	`, in.Subdomain, in.Subdomain, in.Name, in.Image, hostPort, in.ContainerPort, string(in.AuthMode), envJSON, volJSON, tokenHash, string(StatusPulling)).Scan(&id)
 	if err != nil {
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
@@ -572,4 +583,18 @@ func formatEnvSlice(env map[string]string) []string {
 
 func caddyRouteID(subdomain string) string {
 	return "ollin_app_" + subdomain
+}
+
+func generateAppToken() (raw string, hash string, err error) {
+	buf := make([]byte, 32)
+	if _, err := rand.Read(buf); err != nil {
+		return "", "", err
+	}
+	raw = base64.RawURLEncoding.EncodeToString(buf)
+	return raw, hashAppToken(raw), nil
+}
+
+func hashAppToken(raw string) string {
+	sum := sha256.Sum256([]byte(raw))
+	return hex.EncodeToString(sum[:])
 }
