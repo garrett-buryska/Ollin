@@ -20,7 +20,8 @@ const SCRIPT_ORIGIN = (() => {
 })();
 
 const STYLES = `
-:host {
+:host,
+:host([theme="light"]) {
   display: inline-block;
   position: relative;
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
@@ -35,18 +36,6 @@ const STYLES = `
   --ollin-launcher-badge-fg: #1c1917;
   --ollin-launcher-shadow: 0 12px 32px -4px rgba(0, 0, 0, 0.14), 0 4px 12px -2px rgba(0, 0, 0, 0.08);
   --ollin-launcher-z-index: 1000;
-}
-
-:host([theme="light"]) {
-  --ollin-launcher-bg: #ffffff;
-  --ollin-launcher-fg: #1c1917;
-  --ollin-launcher-muted: #57534e;
-  --ollin-launcher-border: #e7e5e4;
-  --ollin-launcher-hover-bg: #f5f5f4;
-  --ollin-launcher-trigger-bg: transparent;
-  --ollin-launcher-trigger-fg: #44403c;
-  --ollin-launcher-badge-bg: #f5f5f4;
-  --ollin-launcher-badge-fg: #1c1917;
 }
 
 :host([theme="dark"]) {
@@ -430,48 +419,39 @@ export class OllinAppLauncherElement extends HTMLElement {
   }
 
   private createHomeTile(href: string): HTMLAnchorElement {
-    const tile = document.createElement("a");
-    tile.className = "tile";
-    tile.href = href;
-    tile.setAttribute("data-launcher-tile", "home");
-
-    const iconBox = document.createElement("span");
-    iconBox.className = "icon-box";
-    iconBox.appendChild(createHomeIcon());
-
-    const label = document.createElement("span");
-    label.className = "label";
-    label.textContent = "Home";
-
-    tile.append(iconBox, label);
-    return tile;
+    return this.createTile(href, "home", "Home", createHomeIcon());
   }
 
   private createAppTile(app: LauncherApp): HTMLAnchorElement {
+    const iconSrc = (app.icon_url ?? app.icon ?? "").trim();
+    if (!iconSrc) {
+      return this.createTile(app.url, app.subdomain || app.id, app.name, createMonogram(app.name));
+    }
+
+    const img = document.createElement("img");
+    img.src = iconSrc;
+    img.alt = "";
+    const tile = this.createTile(app.url, app.subdomain || app.id, app.name, img);
+    const iconBox = tile.querySelector(".icon-box");
+    img.addEventListener("error", () => {
+      iconBox?.replaceChildren(createMonogram(app.name));
+    });
+    return tile;
+  }
+
+  private createTile(href: string, tileId: string, labelText: string, iconContent: Node): HTMLAnchorElement {
     const tile = document.createElement("a");
     tile.className = "tile";
-    tile.href = app.url;
-    tile.setAttribute("data-launcher-tile", app.subdomain || app.id);
+    tile.href = href;
+    tile.setAttribute("data-launcher-tile", tileId);
 
     const iconBox = document.createElement("span");
     iconBox.className = "icon-box";
-
-    const iconSrc = (app.icon_url ?? app.icon ?? "").trim();
-    if (iconSrc) {
-      const img = document.createElement("img");
-      img.src = iconSrc;
-      img.alt = "";
-      img.addEventListener("error", () => {
-        iconBox.replaceChildren(createMonogram(app.name));
-      });
-      iconBox.appendChild(img);
-    } else {
-      iconBox.appendChild(createMonogram(app.name));
-    }
+    iconBox.appendChild(iconContent);
 
     const label = document.createElement("span");
     label.className = "label";
-    label.textContent = app.name;
+    label.textContent = labelText;
 
     tile.append(iconBox, label);
     return tile;
