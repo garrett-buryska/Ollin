@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/garrett-buryska/ollin/internal/auth"
+	"github.com/garrett-buryska/ollin/internal/calendar"
 	"github.com/garrett-buryska/ollin/internal/config"
 	"github.com/garrett-buryska/ollin/internal/notes"
 	"github.com/garrett-buryska/ollin/web"
@@ -17,6 +18,7 @@ func New(pool *pgxpool.Pool, cfg config.Config) http.Handler {
 	mux := http.NewServeMux()
 	authHandler := auth.NewHandler(pool, cfg)
 	notesHandler := notes.NewHandler(pool, authHandler)
+	calendarHandler := calendar.NewHandler(pool, authHandler)
 
 	mux.HandleFunc("POST /api/auth/login", authHandler.Login)
 	mux.HandleFunc("POST /api/auth/logout", authHandler.Logout)
@@ -46,7 +48,13 @@ func New(pool *pgxpool.Pool, cfg config.Config) http.Handler {
 	mux.HandleFunc("POST /api/notes", notesHandler.Create)
 	mux.HandleFunc("GET /api/notes/{id}", notesHandler.Get)
 	mux.HandleFunc("PUT /api/notes/{id}", notesHandler.Update)
+	mux.HandleFunc("PATCH /api/notes/{id}/visibility", notesHandler.ChangeVisibility)
 	mux.HandleFunc("DELETE /api/notes/{id}", notesHandler.Delete)
+	mux.HandleFunc("GET /api/events", calendarHandler.List)
+	mux.HandleFunc("POST /api/events", calendarHandler.Create)
+	mux.HandleFunc("GET /api/events/{id}", calendarHandler.Get)
+	mux.HandleFunc("PUT /api/events/{id}", calendarHandler.Update)
+	mux.HandleFunc("DELETE /api/events/{id}", calendarHandler.Delete)
 	mux.Handle("/", spaHandler())
 
 	return requireSameOrigin(cfg.Origin, mux)
