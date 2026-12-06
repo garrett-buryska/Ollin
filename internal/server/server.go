@@ -7,6 +7,7 @@ import (
 
 	"github.com/garrett-buryska/ollin/internal/auth"
 	"github.com/garrett-buryska/ollin/internal/config"
+	"github.com/garrett-buryska/ollin/internal/notes"
 	"github.com/garrett-buryska/ollin/web"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -15,6 +16,7 @@ import (
 func New(pool *pgxpool.Pool, cfg config.Config) http.Handler {
 	mux := http.NewServeMux()
 	authHandler := auth.NewHandler(pool, cfg)
+	notesHandler := notes.NewHandler(pool, authHandler)
 
 	mux.HandleFunc("POST /api/auth/login", authHandler.Login)
 	mux.HandleFunc("POST /api/auth/logout", authHandler.Logout)
@@ -30,6 +32,21 @@ func New(pool *pgxpool.Pool, cfg config.Config) http.Handler {
 	mux.HandleFunc("POST /api/auth/passkeys/register/finish", authHandler.PasskeyRegisterFinish)
 	mux.HandleFunc("POST /api/auth/passkeys/login/begin", authHandler.PasskeyLoginBegin)
 	mux.HandleFunc("POST /api/auth/passkeys/login/finish", authHandler.PasskeyLoginFinish)
+	mux.HandleFunc("POST /api/admin/invites", authHandler.CreateInvite)
+	mux.HandleFunc("GET /api/admin/invites", authHandler.ListInvites)
+	mux.HandleFunc("DELETE /api/admin/invites/{id}", authHandler.RevokeInvite)
+	mux.HandleFunc("GET /api/invites/{token}", authHandler.GetInvite)
+	mux.HandleFunc("POST /api/invites/{token}/accept", authHandler.AcceptInvite)
+	mux.HandleFunc("GET /api/admin/members", authHandler.ListMembers)
+	mux.HandleFunc("POST /api/admin/members/{id}/disable", authHandler.DisableMember)
+	mux.HandleFunc("POST /api/admin/members/{id}/enable", authHandler.EnableMember)
+	mux.HandleFunc("DELETE /api/admin/members/{id}", authHandler.DeleteMember)
+	mux.HandleFunc("POST /api/admin/members/{id}/reset-auth", authHandler.ResetMemberAuth)
+	mux.HandleFunc("GET /api/notes", notesHandler.List)
+	mux.HandleFunc("POST /api/notes", notesHandler.Create)
+	mux.HandleFunc("GET /api/notes/{id}", notesHandler.Get)
+	mux.HandleFunc("PUT /api/notes/{id}", notesHandler.Update)
+	mux.HandleFunc("DELETE /api/notes/{id}", notesHandler.Delete)
 	mux.Handle("/", spaHandler())
 
 	return requireSameOrigin(cfg.Origin, mux)

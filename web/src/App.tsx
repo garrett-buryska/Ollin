@@ -1,5 +1,6 @@
 import { FormEvent, useEffect, useState } from "react";
 import { loginWithPasskey } from "./lib/webauthn";
+import { NotesView } from "./components/NotesView";
 import {
   AuthStatus,
   Member,
@@ -11,7 +12,7 @@ import {
 export default function App() {
   const [member, setMember] = useState<Member | null>(null);
   const [authStatus, setAuthStatus] = useState<AuthStatus | null>(null);
-  const [view, setView] = useState<"home" | "security">("home");
+  const [view, setView] = useState<"home" | "notes" | "security">("home");
   const [checkingSession, setCheckingSession] = useState(true);
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
@@ -221,6 +222,13 @@ export default function App() {
             </span>
             <button
               type="button"
+              onClick={() => setView("notes")}
+              className="rounded-lg border border-stone-300 px-3 py-1.5 text-sm font-medium text-stone-700 hover:bg-stone-100"
+            >
+              Notes
+            </button>
+            <button
+              type="button"
               onClick={() => setView("security")}
               className="rounded-lg border border-stone-300 px-3 py-1.5 text-sm font-medium text-stone-700 hover:bg-stone-100"
             >
@@ -238,7 +246,9 @@ export default function App() {
       </header>
 
       <main className="mx-auto max-w-5xl px-6 py-10">
-        {view === "security" ? (
+        {view === "notes" ? (
+          <NotesView onBack={() => setView("home")} />
+        ) : view === "security" ? (
           <SecuritySettingsView onBack={() => setView("home")} />
         ) : (
           <>
@@ -248,10 +258,14 @@ export default function App() {
             </p>
 
             <div className="mt-8 grid gap-4 sm:grid-cols-3">
-              <div className="rounded-xl border border-stone-200 bg-white p-5">
+              <button
+                type="button"
+                onClick={() => setView("notes")}
+                className="rounded-xl border border-stone-200 bg-white p-5 text-left transition-colors hover:border-stone-400"
+              >
                 <h2 className="font-medium text-stone-900">Notes</h2>
                 <p className="mt-1 text-sm text-stone-500">Private and Household Markdown notes.</p>
-              </div>
+              </button>
               <div className="rounded-xl border border-stone-200 bg-white p-5">
                 <h2 className="font-medium text-stone-900">Calendar</h2>
                 <p className="mt-1 text-sm text-stone-500">Shared Household events and schedules.</p>

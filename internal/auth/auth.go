@@ -176,6 +176,16 @@ func (h *Handler) requireSession(w http.ResponseWriter, r *http.Request, allowed
 	return info, true
 }
 
+// RequireAuthenticated verifies that the request carries a valid, fully
+// authenticated session cookie and returns the corresponding Member.
+func (h *Handler) RequireAuthenticated(w http.ResponseWriter, r *http.Request) (Member, bool) {
+	info, ok := h.requireSession(w, r, SessionAuthenticated)
+	if !ok {
+		return Member{}, false
+	}
+	return info.Member, true
+}
+
 // Me returns the currently authenticated Member and session state from the session cookie.
 func (h *Handler) Me(w http.ResponseWriter, r *http.Request) {
 	info, ok := h.requireSession(w, r)
