@@ -1,8 +1,24 @@
 # Ollin
 
-A self-hosted, offline-first homeserver for a single **Household**, providing **Calendar**, **Notes**, and **Passkey** / 2FA authentication.
+A self-hosted, offline-first homeserver platform for a single **Household**, providing **Ollin Core** (authentication, **Admin** dashboard, and **App** orchestration) and attachable **Apps**.
 
 ## Language
+
+**Ollin Core**:
+The base server providing **Household** management, **Member** authentication/SSO, **Audit Entries**, and the **Admin** dashboard for attaching **Apps**.
+_Avoid_: Platform, host, monolith
+
+**App**:
+An installable, containerized capability (first-party or community-built) attached to **Ollin Core** with its own isolated database and subdomain routing.
+_Avoid_: Plugin, module, extension, addon
+
+**App Manifest**:
+A JSON descriptor (`ollin-app.json`) declaring an **App**'s OCI image, HTTP port, healthcheck, database requirement, and authentication mode.
+_Avoid_: Plugin config, spec file
+
+**Catalog**:
+A curated index of official **Apps** that an **Admin** can browse and attach to **Ollin Core** from the dashboard.
+_Avoid_: App store, marketplace, registry
 
 **Household**:
 The single home or family group served by one Ollin server instance.
