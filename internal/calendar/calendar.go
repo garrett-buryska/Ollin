@@ -21,6 +21,9 @@ const (
 	VisibilityHouseholdEdit Visibility = "household_edit"
 )
 
+const eventSelectColumns = `e.id::text, e.owner_id::text, m.username, e.title, e.description,
+	e.start_at, e.end_at, e.all_day, e.timezone, e.visibility, e.created_at, e.updated_at`
+
 func (v Visibility) isValid() bool {
 	switch v {
 	case VisibilityPrivate, VisibilityHouseholdView, VisibilityHouseholdEdit:
@@ -109,6 +112,19 @@ func decodeEventInput(w http.ResponseWriter, r *http.Request, defaultVisibility 
 	return req, true
 }
 
+func parseOptionalRFC3339Query(w http.ResponseWriter, r *http.Request, name string) (*time.Time, bool) {
+	raw := strings.TrimSpace(r.URL.Query().Get(name))
+	if raw == "" {
+		return nil, true
+	}
+	parsed, err := time.Parse(time.RFC3339, raw)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid "+name+" query parameter")
+		return nil, false
+	}
+	return &parsed, true
+}
+
 func scanEvent(row pgx.Row) (Event, error) {
 	var ev Event
 	err := row.Scan(
@@ -128,6 +144,13 @@ func scanEvent(row pgx.Row) (Event, error) {
 	return ev, err
 }
 
+func canManageVisibilityOrDelete(ev Event, member auth.Member) bool {
+	if ev.OwnerID == member.ID {
+		return true
+	}
+	return ev.Visibility == VisibilityHouseholdEdit && member.Role == auth.RoleAdmin
+}
+
 // List returns all Events visible to the authenticated Member, optionally filtered by start/end range.
 func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 	member, ok := h.auth.RequireAuthenticated(w, r)
@@ -135,27 +158,17 @@ func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var startFilter, endFilter *time.Time
-	if s := strings.TrimSpace(r.URL.Query().Get("start")); s != "" {
-		parsed, err := time.Parse(time.RFC3339, s)
-		if err != nil {
-			writeJSONError(w, http.StatusBadRequest, "invalid start query parameter")
-			return
-		}
-		startFilter = &parsed
+	startFilter, ok := parseOptionalRFC3339Query(w, r, "start")
+	if !ok {
+		return
 	}
-	if e := strings.TrimSpace(r.URL.Query().Get("end")); e != "" {
-		parsed, err := time.Parse(time.RFC3339, e)
-		if err != nil {
-			writeJSONError(w, http.StatusBadRequest, "invalid end query parameter")
-			return
-		}
-		endFilter = &parsed
+	endFilter, ok := parseOptionalRFC3339Query(w, r, "end")
+	if !ok {
+		return
 	}
 
 	rows, err := h.pool.Query(r.Context(), `
-		SELECT e.id::text, e.owner_id::text, m.username, e.title, e.description,
-		       e.start_at, e.end_at, e.all_day, e.timezone, e.visibility, e.created_at, e.updated_at
+		SELECT `+eventSelectColumns+`
 		FROM events e
 		JOIN members m ON m.id = e.owner_id
 		WHERE (e.owner_id = $1 OR e.visibility IN ('household_view', 'household_edit'))
@@ -224,42 +237,12 @@ func (h *Handler) Get(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ev, err := h.fetchEvent(r, r.PathValue("id"))
-	if errors.Is(err, pgx.ErrNoRows) {
-		writeJSONError(w, http.StatusNotFound, "event not found")
-		return
-	}
-	if err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "database error")
-		return
-	}
-
-	if ev.OwnerID != member.ID && ev.Visibility == VisibilityPrivate {
-		writeJSONError(w, http.StatusNotFound, "event not found")
+	ev, ok := h.loadVisibleEvent(w, r, r.PathValue("id"), member)
+	if !ok {
 		return
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{"event": ev})
-}
-
-func (h *Handler) fetchEvent(r *http.Request, id string) (Event, error) {
-	return scanEvent(h.pool.QueryRow(r.Context(), `
-		SELECT e.id::text, e.owner_id::text, m.username, e.title, e.description,
-		       e.start_at, e.end_at, e.all_day, e.timezone, e.visibility, e.created_at, e.updated_at
-		FROM events e
-		JOIN members m ON m.id = e.owner_id
-		WHERE e.id::text = $1
-	`, id))
-}
-
-func writeJSON(w http.ResponseWriter, status int, payload any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(payload)
-}
-
-func writeJSONError(w http.ResponseWriter, status int, msg string) {
-	writeJSON(w, status, map[string]string{"error": msg})
 }
 
 // Update modifies an existing Event, enforcing 3-way visibility permissions.
@@ -269,20 +252,11 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ev, err := h.fetchEvent(r, r.PathValue("id"))
-	if errors.Is(err, pgx.ErrNoRows) {
-		writeJSONError(w, http.StatusNotFound, "event not found")
-		return
-	}
-	if err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "database error")
+	ev, ok := h.loadVisibleEvent(w, r, r.PathValue("id"), member)
+	if !ok {
 		return
 	}
 
-	if ev.Visibility == VisibilityPrivate && ev.OwnerID != member.ID {
-		writeJSONError(w, http.StatusNotFound, "event not found")
-		return
-	}
 	if ev.Visibility == VisibilityHouseholdView && ev.OwnerID != member.ID {
 		writeJSONError(w, http.StatusForbidden, "only the owner can edit this event")
 		return
@@ -293,7 +267,7 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if input.Visibility != ev.Visibility && ev.OwnerID != member.ID && member.Role != "admin" {
+	if input.Visibility != ev.Visibility && !canManageVisibilityOrDelete(ev, member) {
 		writeJSONError(w, http.StatusForbidden, "only the owner or an admin can change visibility")
 		return
 	}
@@ -326,25 +300,12 @@ func (h *Handler) Delete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ev, err := h.fetchEvent(r, r.PathValue("id"))
-	if errors.Is(err, pgx.ErrNoRows) {
-		writeJSONError(w, http.StatusNotFound, "event not found")
-		return
-	}
-	if err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "database error")
+	ev, ok := h.loadVisibleEvent(w, r, r.PathValue("id"), member)
+	if !ok {
 		return
 	}
 
-	if ev.Visibility == VisibilityPrivate && ev.OwnerID != member.ID {
-		writeJSONError(w, http.StatusNotFound, "event not found")
-		return
-	}
-	if ev.Visibility == VisibilityHouseholdView && ev.OwnerID != member.ID {
-		writeJSONError(w, http.StatusForbidden, "only the owner can delete this event")
-		return
-	}
-	if ev.Visibility == VisibilityHouseholdEdit && ev.OwnerID != member.ID && member.Role != "admin" {
+	if !canManageVisibilityOrDelete(ev, member) {
 		writeJSONError(w, http.StatusForbidden, "only the owner or an admin can delete this event")
 		return
 	}
@@ -355,4 +316,36 @@ func (h *Handler) Delete(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func (h *Handler) loadVisibleEvent(w http.ResponseWriter, r *http.Request, id string, member auth.Member) (Event, bool) {
+	ev, err := scanEvent(h.pool.QueryRow(r.Context(), `
+		SELECT `+eventSelectColumns+`
+		FROM events e
+		JOIN members m ON m.id = e.owner_id
+		WHERE e.id::text = $1
+	`, id))
+	if errors.Is(err, pgx.ErrNoRows) {
+		writeJSONError(w, http.StatusNotFound, "event not found")
+		return Event{}, false
+	}
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "database error")
+		return Event{}, false
+	}
+	if ev.OwnerID != member.ID && ev.Visibility == VisibilityPrivate {
+		writeJSONError(w, http.StatusNotFound, "event not found")
+		return Event{}, false
+	}
+	return ev, true
+}
+
+func writeJSON(w http.ResponseWriter, status int, payload any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(payload)
+}
+
+func writeJSONError(w http.ResponseWriter, status int, msg string) {
+	writeJSON(w, status, map[string]string{"error": msg})
 }

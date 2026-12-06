@@ -96,30 +96,88 @@ function formatEventTime(ev: CalendarEvent): string {
   }
 }
 
+function todayUTCNoon(): Date {
+  const now = new Date();
+  return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), 12, 0, 0));
+}
+
+function getDatePartsInTimeZone(date: Date, timeZone: string) {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hourCycle: "h23",
+    timeZone,
+  }).formatToParts(date);
+  const map: Record<string, string> = {};
+  for (const p of parts) {
+    if (p.type !== "literal") map[p.type] = p.value;
+  }
+  return map;
+}
+
+function dateKeyInTimeZone(iso: string, timeZone: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso.slice(0, 10);
+  try {
+    const p = getDatePartsInTimeZone(d, timeZone);
+    return `${p.year}-${p.month}-${p.day}`;
+  } catch {
+    return d.toISOString().slice(0, 10);
+  }
+}
+
 function eventOverlapsDay(ev: CalendarEvent, dayKey: string): boolean {
   if (ev.all_day) {
     const startKey = ev.start_at.slice(0, 10);
     const endKey = ev.end_at.slice(0, 10);
     return dayKey >= startKey && dayKey <= endKey;
   }
-  const dayStart = new Date(`${dayKey}T00:00:00Z`).getTime();
-  const dayEnd = new Date(`${dayKey}T23:59:59.999Z`).getTime();
-  const evStart = new Date(ev.start_at).getTime();
-  const evEnd = new Date(ev.end_at).getTime();
-  return evEnd >= dayStart && evStart <= dayEnd;
+  const tz = ev.timezone || "UTC";
+  const startKey = dateKeyInTimeZone(ev.start_at, tz);
+  const endKey = dateKeyInTimeZone(ev.end_at, tz);
+  return dayKey >= startKey && dayKey <= endKey;
 }
 
-function toDatetimeLocalValue(iso: string): string {
+function toDatetimeLocalValue(iso: string, timeZone: string): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return "";
-  return d.toISOString().slice(0, 16);
+  try {
+    const p = getDatePartsInTimeZone(d, timeZone || "UTC");
+    return `${p.year}-${p.month}-${p.day}T${p.hour}:${p.minute}`;
+  } catch {
+    return d.toISOString().slice(0, 16);
+  }
+}
+
+function toEventISO(value: string, allDay: boolean, isEnd: boolean, timeZone: string): string {
+  if (allDay) {
+    return `${value.slice(0, 10)}T${isEnd ? "23:59:59" : "00:00:00"}Z`;
+  }
+  const [datePart, timePart = "00:00"] = value.split("T");
+  const [y, m, d] = datePart.split("-").map(Number);
+  const [hh, mm] = timePart.split(":").map(Number);
+  const utcGuess = Date.UTC(y, m - 1, d, hh, mm, 0);
+  try {
+    const p = getDatePartsInTimeZone(new Date(utcGuess), timeZone || "UTC");
+    const tzAsUTC = Date.UTC(Number(p.year), Number(p.month) - 1, Number(p.day), Number(p.hour), Number(p.minute), Number(p.second));
+    return new Date(utcGuess - (tzAsUTC - utcGuess)).toISOString();
+  } catch {
+    return new Date(utcGuess).toISOString();
+  }
+}
+
+async function extractErrorMessage(res: Response, fallback: string): Promise<string> {
+  const data = (await res.json().catch(() => ({}))) as { error?: string };
+  return data.error ?? fallback;
 }
 
 export function CalendarView({ currentMember, onBack, initialDate }: CalendarViewProps) {
   const [mode, setMode] = useState<CalendarMode>("month");
-  const [activeDate, setActiveDate] = useState<Date>(
-    () => initialDate ?? new Date(Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth(), new Date().getUTCDate(), 12, 0, 0)),
-  );
+  const [activeDate, setActiveDate] = useState<Date>(() => initialDate ?? todayUTCNoon());
   const [events, setEvents] = useState<CalendarEvent[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -139,9 +197,13 @@ export function CalendarView({ currentMember, onBack, initialDate }: CalendarVie
   const [deleting, setDeleting] = useState(false);
 
   const timezoneOptions = useMemo(() => {
-    const local = getLocalTimezone();
-    return COMMON_TIMEZONES.includes(local) ? COMMON_TIMEZONES : [local, ...COMMON_TIMEZONES];
-  }, []);
+    const set = new Set(COMMON_TIMEZONES);
+    set.add(getLocalTimezone());
+    if (editingEvent?.timezone) {
+      set.add(editingEvent.timezone);
+    }
+    return Array.from(set);
+  }, [editingEvent]);
 
   const { rangeStart, rangeEnd } = useMemo(() => {
     if (mode === "month") {
@@ -176,8 +238,7 @@ export function CalendarView({ currentMember, onBack, initialDate }: CalendarVie
         credentials: "same-origin",
       });
       if (!res.ok) {
-        const data = (await res.json().catch(() => ({}))) as { error?: string };
-        setError(data.error ?? "Failed to load events");
+        setError(await extractErrorMessage(res, "Failed to load events"));
         return;
       }
       const data = (await res.json()) as { events: CalendarEvent[] };
@@ -230,8 +291,8 @@ export function CalendarView({ currentMember, onBack, initialDate }: CalendarVie
       setStartValue(ev.start_at.slice(0, 10));
       setEndValue(ev.end_at.slice(0, 10));
     } else {
-      setStartValue(toDatetimeLocalValue(ev.start_at));
-      setEndValue(toDatetimeLocalValue(ev.end_at));
+      setStartValue(toDatetimeLocalValue(ev.start_at, ev.timezone || "UTC"));
+      setEndValue(toDatetimeLocalValue(ev.end_at, ev.timezone || "UTC"));
     }
     setTimezone(ev.timezone || "UTC");
     setVisibility(ev.visibility);
@@ -268,12 +329,8 @@ export function CalendarView({ currentMember, onBack, initialDate }: CalendarVie
     setSaving(true);
     setError(null);
 
-    const startAt = allDay
-      ? `${startValue.slice(0, 10)}T00:00:00Z`
-      : new Date(`${startValue}:00Z`.replace(/Z:00Z$/, "Z")).toISOString();
-    const endAt = allDay
-      ? `${endValue.slice(0, 10)}T23:59:59Z`
-      : new Date(`${endValue}:00Z`.replace(/Z:00Z$/, "Z")).toISOString();
+    const startAt = toEventISO(startValue, allDay, false, timezone);
+    const endAt = toEventISO(endValue, allDay, true, timezone);
 
     const payload = {
       title,
@@ -295,8 +352,7 @@ export function CalendarView({ currentMember, onBack, initialDate }: CalendarVie
         body: JSON.stringify(payload),
       });
       if (!res.ok) {
-        const data = (await res.json().catch(() => ({}))) as { error?: string };
-        setError(data.error ?? "Failed to save event");
+        setError(await extractErrorMessage(res, "Failed to save event"));
         return;
       }
       const data = (await res.json()) as { event: CalendarEvent };
@@ -323,8 +379,7 @@ export function CalendarView({ currentMember, onBack, initialDate }: CalendarVie
         credentials: "same-origin",
       });
       if (!res.ok) {
-        const data = (await res.json().catch(() => ({}))) as { error?: string };
-        setError(data.error ?? "Failed to delete event");
+        setError(await extractErrorMessage(res, "Failed to delete event"));
         return;
       }
       setEvents((prev) => prev.filter((ev) => ev.id !== editingEvent.id));
@@ -419,11 +474,7 @@ export function CalendarView({ currentMember, onBack, initialDate }: CalendarVie
           </button>
           <button
             type="button"
-            onClick={() =>
-              setActiveDate(
-                new Date(Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth(), new Date().getUTCDate(), 12, 0, 0)),
-              )
-            }
+            onClick={() => setActiveDate(todayUTCNoon())}
             className="rounded-lg border border-stone-300 px-3 py-1.5 text-sm font-medium text-stone-700 hover:bg-stone-50"
           >
             Today
