@@ -7,7 +7,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/garrett-buryska/ollin/internal/auth"
 	"github.com/garrett-buryska/ollin/internal/config"
@@ -15,6 +17,7 @@ import (
 	"github.com/garrett-buryska/ollin/internal/server"
 	"github.com/garrett-buryska/ollin/web"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/pquerna/otp/totp"
 )
 
 func postLogin(t *testing.T, handler http.Handler, username, password string, headers ...map[string]string) *httptest.ResponseRecorder {
@@ -254,6 +257,326 @@ func TestEmbeddedSPAServesIndexHTML(t *testing.T) {
 	}
 	if ct := rec.Header().Get("Content-Type"); ct == "" {
 		t.Errorf("expected Content-Type header")
+	}
+}
+
+func postJSONWithCookie(t *testing.T, handler http.Handler, path string, payload any, cookie *http.Cookie) *httptest.ResponseRecorder {
+	t.Helper()
+	var bodyBytes []byte
+	if payload != nil {
+		var err error
+		bodyBytes, err = json.Marshal(payload)
+		if err != nil {
+			t.Fatalf("marshal payload: %v", err)
+		}
+	}
+	req := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(bodyBytes))
+	req.Header.Set("Content-Type", "application/json")
+	if cookie != nil {
+		req.AddCookie(cookie)
+	}
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	return rec
+}
+
+func TestTOTPEnrollmentRequiredOnFirstLogin(t *testing.T) {
+	handler := setupTestApp(t)
+
+	// 1. Login without TOTP enrolled returns totp_enroll_required status.
+	loginRec := postLogin(t, handler, "admin", "correct-horse-battery-staple")
+	if loginRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK, got %d: %s", loginRec.Code, loginRec.Body.String())
+	}
+	var loginResp struct {
+		Status string `json:"status"`
+	}
+	if err := json.Unmarshal(loginRec.Body.Bytes(), &loginResp); err != nil {
+		t.Fatalf("decode login response: %v", err)
+	}
+	if loginResp.Status != "totp_enroll_required" {
+		t.Fatalf("expected status totp_enroll_required, got %q", loginResp.Status)
+	}
+	cookie := findSessionCookie(t, loginRec)
+	if cookie == nil {
+		t.Fatalf("expected session cookie")
+	}
+
+	// 2. /api/auth/me reflects totp_enroll_required.
+	meReq := httptest.NewRequest(http.MethodGet, "/api/auth/me", nil)
+	meReq.AddCookie(cookie)
+	meRec := httptest.NewRecorder()
+	handler.ServeHTTP(meRec, meReq)
+	if meRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on /api/auth/me, got %d", meRec.Code)
+	}
+	var meResp struct {
+		Status string `json:"status"`
+	}
+	if err := json.Unmarshal(meRec.Body.Bytes(), &meResp); err != nil {
+		t.Fatalf("decode me response: %v", err)
+	}
+	if meResp.Status != "totp_enroll_required" {
+		t.Fatalf("expected me status totp_enroll_required, got %q", meResp.Status)
+	}
+
+	// 3. Setup returns secret, otpauth_url, and offline PNG data URL.
+	setupRec := postJSONWithCookie(t, handler, "/api/auth/totp/enroll/setup", nil, cookie)
+	if setupRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on enroll setup, got %d: %s", setupRec.Code, setupRec.Body.String())
+	}
+	var setupResp struct {
+		Secret     string `json:"secret"`
+		OtpauthURL string `json:"otpauth_url"`
+		QRDataURL  string `json:"qr_data_url"`
+	}
+	if err := json.Unmarshal(setupRec.Body.Bytes(), &setupResp); err != nil {
+		t.Fatalf("decode setup response: %v", err)
+	}
+	if setupResp.Secret == "" {
+		t.Errorf("expected non-empty secret")
+	}
+	if !strings.HasPrefix(setupResp.OtpauthURL, "otpauth://totp/") {
+		t.Errorf("expected otpauth://totp/ URL, got %q", setupResp.OtpauthURL)
+	}
+	if !strings.HasPrefix(setupResp.QRDataURL, "data:image/png;base64,") {
+		t.Errorf("expected offline PNG data URL, got %q", setupResp.QRDataURL)
+	}
+
+	// 4. Invalid TOTP code is rejected and session stays totp_enroll_required.
+	badVerifyRec := postJSONWithCookie(t, handler, "/api/auth/totp/enroll/verify", map[string]string{
+		"code": "000000",
+	}, cookie)
+	if badVerifyRec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for invalid TOTP code, got %d: %s", badVerifyRec.Code, badVerifyRec.Body.String())
+	}
+
+	// 5. Valid TOTP code completes enrollment, returns backup recovery codes, and upgrades session.
+	validCode, err := totp.GenerateCode(setupResp.Secret, time.Now())
+	if err != nil {
+		t.Fatalf("generate totp code: %v", err)
+	}
+	verifyRec := postJSONWithCookie(t, handler, "/api/auth/totp/enroll/verify", map[string]string{
+		"code": validCode,
+	}, cookie)
+	if verifyRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on enroll verify, got %d: %s", verifyRec.Code, verifyRec.Body.String())
+	}
+	var verifyResp struct {
+		Status        string   `json:"status"`
+		RecoveryCodes []string `json:"recovery_codes"`
+	}
+	if err := json.Unmarshal(verifyRec.Body.Bytes(), &verifyResp); err != nil {
+		t.Fatalf("decode verify response: %v", err)
+	}
+	if verifyResp.Status != "authenticated" {
+		t.Errorf("expected status authenticated, got %q", verifyResp.Status)
+	}
+	if len(verifyResp.RecoveryCodes) != 8 {
+		t.Errorf("expected 8 recovery codes, got %d", len(verifyResp.RecoveryCodes))
+	}
+
+	// 6. /api/auth/me now reports authenticated.
+	meReq2 := httptest.NewRequest(http.MethodGet, "/api/auth/me", nil)
+	meReq2.AddCookie(cookie)
+	meRec2 := httptest.NewRecorder()
+	handler.ServeHTTP(meRec2, meReq2)
+	if err := json.Unmarshal(meRec2.Body.Bytes(), &meResp); err != nil {
+		t.Fatalf("decode me2 response: %v", err)
+	}
+	if meResp.Status != "authenticated" {
+		t.Errorf("expected authenticated after enrollment, got %q", meResp.Status)
+	}
+}
+
+func enrollAdminTOTP(t *testing.T, handler http.Handler) (secret string, recoveryCodes []string, cookie *http.Cookie) {
+	t.Helper()
+	loginRec := postLogin(t, handler, "admin", "correct-horse-battery-staple")
+	if loginRec.Code != http.StatusOK {
+		t.Fatalf("login failed: %d", loginRec.Code)
+	}
+	cookie = findSessionCookie(t, loginRec)
+	setupRec := postJSONWithCookie(t, handler, "/api/auth/totp/enroll/setup", nil, cookie)
+	if setupRec.Code != http.StatusOK {
+		t.Fatalf("enroll setup failed: %d", setupRec.Code)
+	}
+	var setupResp struct {
+		Secret string `json:"secret"`
+	}
+	_ = json.Unmarshal(setupRec.Body.Bytes(), &setupResp)
+
+	code, err := totp.GenerateCode(setupResp.Secret, time.Now())
+	if err != nil {
+		t.Fatalf("generate totp: %v", err)
+	}
+	verifyRec := postJSONWithCookie(t, handler, "/api/auth/totp/enroll/verify", map[string]string{"code": code}, cookie)
+	if verifyRec.Code != http.StatusOK {
+		t.Fatalf("enroll verify failed: %d: %s", verifyRec.Code, verifyRec.Body.String())
+	}
+	var verifyResp struct {
+		RecoveryCodes []string `json:"recovery_codes"`
+	}
+	_ = json.Unmarshal(verifyRec.Body.Bytes(), &verifyResp)
+	return setupResp.Secret, verifyResp.RecoveryCodes, cookie
+}
+
+func TestSubsequentLoginRequiresTOTPOrBackupCode(t *testing.T) {
+	handler := setupTestApp(t)
+	secret, recoveryCodes, _ := enrollAdminTOTP(t, handler)
+
+	// 1. Subsequent login requires TOTP verification.
+	loginRec := postLogin(t, handler, "admin", "correct-horse-battery-staple")
+	if loginRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK, got %d", loginRec.Code)
+	}
+	var loginResp struct {
+		Status string `json:"status"`
+	}
+	_ = json.Unmarshal(loginRec.Body.Bytes(), &loginResp)
+	if loginResp.Status != "totp_verify_required" {
+		t.Fatalf("expected totp_verify_required, got %q", loginResp.Status)
+	}
+	cookie := findSessionCookie(t, loginRec)
+
+	// 2. Invalid code is rejected.
+	badRec := postJSONWithCookie(t, handler, "/api/auth/totp/verify", map[string]string{"code": "000000"}, cookie)
+	if badRec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for invalid verification code, got %d", badRec.Code)
+	}
+
+	// 3. Valid TOTP code authenticates session.
+	totpCode, _ := totp.GenerateCode(secret, time.Now())
+	okRec := postJSONWithCookie(t, handler, "/api/auth/totp/verify", map[string]string{"code": totpCode}, cookie)
+	if okRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on TOTP verify, got %d: %s", okRec.Code, okRec.Body.String())
+	}
+	var okResp struct {
+		Status           string `json:"status"`
+		UsedRecoveryCode bool   `json:"used_recovery_code"`
+	}
+	_ = json.Unmarshal(okRec.Body.Bytes(), &okResp)
+	if okResp.Status != "authenticated" || okResp.UsedRecoveryCode {
+		t.Errorf("unexpected TOTP verify response: %+v", okResp)
+	}
+
+	// 4. Backup recovery code works once and cannot be reused.
+	loginRec2 := postLogin(t, handler, "admin", "correct-horse-battery-staple")
+	cookie2 := findSessionCookie(t, loginRec2)
+	recovRec := postJSONWithCookie(t, handler, "/api/auth/totp/verify", map[string]string{"code": recoveryCodes[0]}, cookie2)
+	if recovRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on backup code verify, got %d: %s", recovRec.Code, recovRec.Body.String())
+	}
+	var recovResp struct {
+		Status           string `json:"status"`
+		UsedRecoveryCode bool   `json:"used_recovery_code"`
+	}
+	_ = json.Unmarshal(recovRec.Body.Bytes(), &recovResp)
+	if recovResp.Status != "authenticated" || !recovResp.UsedRecoveryCode {
+		t.Errorf("expected authenticated with used_recovery_code=true, got %+v", recovResp)
+	}
+
+	// Reusing the same backup code must fail.
+	loginRec3 := postLogin(t, handler, "admin", "correct-horse-battery-staple")
+	cookie3 := findSessionCookie(t, loginRec3)
+	reuseRec := postJSONWithCookie(t, handler, "/api/auth/totp/verify", map[string]string{"code": recoveryCodes[0]}, cookie3)
+	if reuseRec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 when reusing backup code, got %d", reuseRec.Code)
+	}
+
+	// Another unused backup code (normalized without hyphen/lowercase) succeeds.
+	normalized := strings.ToLower(strings.ReplaceAll(recoveryCodes[1], "-", ""))
+	recovRec2 := postJSONWithCookie(t, handler, "/api/auth/totp/verify", map[string]string{"code": normalized}, cookie3)
+	if recovRec2.Code != http.StatusOK {
+		t.Fatalf("expected 200 for normalized backup code, got %d", recovRec2.Code)
+	}
+}
+
+func TestTOTPSecretRotationRequiresReauthAndInvalidatesOldCredentials(t *testing.T) {
+	handler := setupTestApp(t)
+	secret1, recoveryCodes1, cookie := enrollAdminTOTP(t, handler)
+
+	// 1. Wrong password on rotate/setup is rejected.
+	badPassSetup := postJSONWithCookie(t, handler, "/api/auth/totp/rotate/setup", map[string]string{
+		"password": "wrong-password",
+	}, cookie)
+	if badPassSetup.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for wrong password, got %d", badPassSetup.Code)
+	}
+
+	// 2. Correct password generates new pending secret + offline QR.
+	setupRec := postJSONWithCookie(t, handler, "/api/auth/totp/rotate/setup", map[string]string{
+		"password": "correct-horse-battery-staple",
+	}, cookie)
+	if setupRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on rotate setup, got %d: %s", setupRec.Code, setupRec.Body.String())
+	}
+	var setupResp struct {
+		Secret    string `json:"secret"`
+		QRDataURL string `json:"qr_data_url"`
+	}
+	_ = json.Unmarshal(setupRec.Body.Bytes(), &setupResp)
+	if setupResp.Secret == "" || setupResp.Secret == secret1 {
+		t.Fatalf("expected new secret distinct from old secret")
+	}
+	if !strings.HasPrefix(setupResp.QRDataURL, "data:image/png;base64,") {
+		t.Errorf("expected offline PNG data URL, got %q", setupResp.QRDataURL)
+	}
+
+	// 3. Invalid code or wrong password on rotate/confirm is rejected.
+	badCodeConfirm := postJSONWithCookie(t, handler, "/api/auth/totp/rotate/confirm", map[string]string{
+		"password": "correct-horse-battery-staple",
+		"code":     "000000",
+	}, cookie)
+	if badCodeConfirm.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for invalid code on rotate confirm, got %d", badCodeConfirm.Code)
+	}
+
+	newCode, _ := totp.GenerateCode(setupResp.Secret, time.Now())
+	badPassConfirm := postJSONWithCookie(t, handler, "/api/auth/totp/rotate/confirm", map[string]string{
+		"password": "wrong-password",
+		"code":     newCode,
+	}, cookie)
+	if badPassConfirm.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for wrong password on rotate confirm, got %d", badPassConfirm.Code)
+	}
+
+	// 4. Valid password + new TOTP code confirms rotation and returns fresh recovery codes.
+	confirmRec := postJSONWithCookie(t, handler, "/api/auth/totp/rotate/confirm", map[string]string{
+		"password": "correct-horse-battery-staple",
+		"code":     newCode,
+	}, cookie)
+	if confirmRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on rotate confirm, got %d: %s", confirmRec.Code, confirmRec.Body.String())
+	}
+	var confirmResp struct {
+		RecoveryCodes []string `json:"recovery_codes"`
+	}
+	_ = json.Unmarshal(confirmRec.Body.Bytes(), &confirmResp)
+	if len(confirmResp.RecoveryCodes) != 8 {
+		t.Fatalf("expected 8 new recovery codes, got %d", len(confirmResp.RecoveryCodes))
+	}
+
+	// 5. Subsequent login rejects old TOTP secret and old backup codes, accepts new secret.
+	loginRec := postLogin(t, handler, "admin", "correct-horse-battery-staple")
+	loginCookie := findSessionCookie(t, loginRec)
+
+	oldCode, _ := totp.GenerateCode(secret1, time.Now())
+	if oldCode != newCode {
+		oldCodeRec := postJSONWithCookie(t, handler, "/api/auth/totp/verify", map[string]string{"code": oldCode}, loginCookie)
+		if oldCodeRec.Code != http.StatusUnauthorized {
+			t.Fatalf("expected old TOTP secret to be rejected, got %d", oldCodeRec.Code)
+		}
+	}
+
+	oldBackupRec := postJSONWithCookie(t, handler, "/api/auth/totp/verify", map[string]string{"code": recoveryCodes1[2]}, loginCookie)
+	if oldBackupRec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected old backup code to be invalidated, got %d", oldBackupRec.Code)
+	}
+
+	freshCode, _ := totp.GenerateCode(setupResp.Secret, time.Now())
+	okRec := postJSONWithCookie(t, handler, "/api/auth/totp/verify", map[string]string{"code": freshCode}, loginCookie)
+	if okRec.Code != http.StatusOK {
+		t.Fatalf("expected new TOTP secret to succeed, got %d: %s", okRec.Code, okRec.Body.String())
 	}
 }
 

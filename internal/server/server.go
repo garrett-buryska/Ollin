@@ -19,6 +19,11 @@ func New(pool *pgxpool.Pool, cfg config.Config) http.Handler {
 	mux.HandleFunc("POST /api/auth/login", authHandler.Login)
 	mux.HandleFunc("POST /api/auth/logout", authHandler.Logout)
 	mux.HandleFunc("GET /api/auth/me", authHandler.Me)
+	mux.HandleFunc("POST /api/auth/totp/enroll/setup", authHandler.TOTPEnrollSetup)
+	mux.HandleFunc("POST /api/auth/totp/enroll/verify", authHandler.TOTPEnrollVerify)
+	mux.HandleFunc("POST /api/auth/totp/verify", authHandler.TOTPVerify)
+	mux.HandleFunc("POST /api/auth/totp/rotate/setup", authHandler.TOTPRotateSetup)
+	mux.HandleFunc("POST /api/auth/totp/rotate/confirm", authHandler.TOTPRotateConfirm)
 	mux.Handle("/", spaHandler())
 
 	return requireSameOrigin(cfg.Origin, mux)

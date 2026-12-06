@@ -1,13 +1,16 @@
 import { FormEvent, useEffect, useState } from "react";
-
-interface Member {
-  id: string;
-  username: string;
-  role: "admin" | "member";
-}
+import {
+  AuthStatus,
+  Member,
+  SecuritySettingsView,
+  TotpEnrollmentScreen,
+  TotpVerifyScreen,
+} from "./components/TwoFactorAuth";
 
 export default function App() {
   const [member, setMember] = useState<Member | null>(null);
+  const [authStatus, setAuthStatus] = useState<AuthStatus | null>(null);
+  const [view, setView] = useState<"home" | "security">("home");
   const [checkingSession, setCheckingSession] = useState(true);
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
@@ -20,8 +23,9 @@ export default function App() {
       .then(async (res) => {
         if (!active) return;
         if (res.ok) {
-          const data = (await res.json()) as { member: Member };
+          const data = (await res.json()) as { member: Member; status?: AuthStatus };
           setMember(data.member);
+          setAuthStatus(data.status ?? "authenticated");
         }
       })
       .catch(() => {
@@ -51,8 +55,10 @@ export default function App() {
         setError(body.error ?? "Sign in failed");
         return;
       }
-      const data = (await res.json()) as { member: Member };
+      const data = (await res.json()) as { member: Member; status?: AuthStatus };
       setMember(data.member);
+      setAuthStatus(data.status ?? "authenticated");
+      setView("home");
       setPassword("");
     } catch {
       setError("Unable to reach server");
@@ -67,6 +73,8 @@ export default function App() {
       credentials: "same-origin",
     });
     setMember(null);
+    setAuthStatus(null);
+    setView("home");
     setUsername("");
     setPassword("");
   }
@@ -138,6 +146,32 @@ export default function App() {
     );
   }
 
+  if (authStatus === "totp_enroll_required") {
+    return (
+      <TotpEnrollmentScreen
+        member={member}
+        onComplete={(enrolled) => {
+          setMember(enrolled);
+          setAuthStatus("authenticated");
+        }}
+        onLogout={handleLogout}
+      />
+    );
+  }
+
+  if (authStatus === "totp_verify_required") {
+    return (
+      <TotpVerifyScreen
+        member={member}
+        onVerified={(verified) => {
+          setMember(verified);
+          setAuthStatus("authenticated");
+        }}
+        onLogout={handleLogout}
+      />
+    );
+  }
+
   return (
     <div className="min-h-screen bg-stone-50 text-stone-900">
       <header className="border-b border-stone-200 bg-white">
@@ -154,6 +188,13 @@ export default function App() {
             </span>
             <button
               type="button"
+              onClick={() => setView("security")}
+              className="rounded-lg border border-stone-300 px-3 py-1.5 text-sm font-medium text-stone-700 hover:bg-stone-100"
+            >
+              Security settings
+            </button>
+            <button
+              type="button"
               onClick={handleLogout}
               className="rounded-lg border border-stone-300 px-3 py-1.5 text-sm font-medium text-stone-700 hover:bg-stone-100"
             >
@@ -164,25 +205,31 @@ export default function App() {
       </header>
 
       <main className="mx-auto max-w-5xl px-6 py-10">
-        <h1 className="text-2xl font-semibold tracking-tight">Welcome, {member.username}</h1>
-        <p className="mt-2 text-sm text-stone-600">
-          Your Household homeserver is ready. Notes, Calendar, and Member settings will appear here.
-        </p>
+        {view === "security" ? (
+          <SecuritySettingsView onBack={() => setView("home")} />
+        ) : (
+          <>
+            <h1 className="text-2xl font-semibold tracking-tight">Welcome, {member.username}</h1>
+            <p className="mt-2 text-sm text-stone-600">
+              Your Household homeserver is ready. Notes, Calendar, and Member settings will appear here.
+            </p>
 
-        <div className="mt-8 grid gap-4 sm:grid-cols-3">
-          <div className="rounded-xl border border-stone-200 bg-white p-5">
-            <h2 className="font-medium text-stone-900">Notes</h2>
-            <p className="mt-1 text-sm text-stone-500">Private and Household Markdown notes.</p>
-          </div>
-          <div className="rounded-xl border border-stone-200 bg-white p-5">
-            <h2 className="font-medium text-stone-900">Calendar</h2>
-            <p className="mt-1 text-sm text-stone-500">Shared Household events and schedules.</p>
-          </div>
-          <div className="rounded-xl border border-stone-200 bg-white p-5">
-            <h2 className="font-medium text-stone-900">Security</h2>
-            <p className="mt-1 text-sm text-stone-500">Manage Passkeys, 2FA, and Invites.</p>
-          </div>
-        </div>
+            <div className="mt-8 grid gap-4 sm:grid-cols-3">
+              <div className="rounded-xl border border-stone-200 bg-white p-5">
+                <h2 className="font-medium text-stone-900">Notes</h2>
+                <p className="mt-1 text-sm text-stone-500">Private and Household Markdown notes.</p>
+              </div>
+              <div className="rounded-xl border border-stone-200 bg-white p-5">
+                <h2 className="font-medium text-stone-900">Calendar</h2>
+                <p className="mt-1 text-sm text-stone-500">Shared Household events and schedules.</p>
+              </div>
+              <div className="rounded-xl border border-stone-200 bg-white p-5">
+                <h2 className="font-medium text-stone-900">Security</h2>
+                <p className="mt-1 text-sm text-stone-500">Manage Passkeys, 2FA, and Invites.</p>
+              </div>
+            </div>
+          </>
+        )}
       </main>
     </div>
   );

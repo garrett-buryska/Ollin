@@ -97,4 +97,178 @@ describe("Ollin Auth & Home Shell", () => {
       }),
     );
   });
+
+  it("guides an unenrolled member through TOTP QR enrollment and displays backup recovery codes", async () => {
+    const fetchMock = vi
+      .fn()
+      // Initial /api/auth/me -> 401
+      .mockResolvedValueOnce(new Response(JSON.stringify({ error: "unauthenticated" }), { status: 401 }))
+      // POST /api/auth/login -> totp_enroll_required
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            status: "totp_enroll_required",
+            member: { id: "m-1", username: "admin", role: "admin" },
+          }),
+          { status: 200 },
+        ),
+      )
+      // POST /api/auth/totp/enroll/setup -> QR data URL + secret
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            secret: "JBSWY3DPEHPK3PXP",
+            otpauth_url: "otpauth://totp/Ollin:admin?secret=JBSWY3DPEHPK3PXP",
+            qr_data_url: "data:image/png;base64,iVBORw0KGgo=",
+          }),
+          { status: 200 },
+        ),
+      )
+      // POST /api/auth/totp/enroll/verify -> invalid code (401)
+      .mockResolvedValueOnce(new Response(JSON.stringify({ error: "invalid TOTP code" }), { status: 401 }))
+      // POST /api/auth/totp/enroll/verify -> valid code (200)
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            status: "authenticated",
+            member: { id: "m-1", username: "admin", role: "admin" },
+            recovery_codes: ["AAAAA-11111", "BBBBB-22222"],
+          }),
+          { status: 200 },
+        ),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.type(await screen.findByLabelText(/username/i), "admin");
+    await user.type(screen.getByLabelText(/password/i), "secret-pass");
+    await user.click(screen.getByRole("button", { name: /sign in/i }));
+
+    // Enrollment screen shows offline QR code and manual secret.
+    const qrImg = await screen.findByAltText(/totp qr code/i);
+    expect(qrImg).toHaveAttribute("src", "data:image/png;base64,iVBORw0KGgo=");
+    expect(screen.getByText("JBSWY3DPEHPK3PXP")).toBeInTheDocument();
+
+    // Invalid code shows error.
+    await user.type(screen.getByLabelText(/verification code/i), "000000");
+    await user.click(screen.getByRole("button", { name: /verify & enable 2fa/i }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(/invalid totp code/i);
+
+    // Valid code shows recovery codes, then continues to home shell.
+    await user.clear(screen.getByLabelText(/verification code/i));
+    await user.type(screen.getByLabelText(/verification code/i), "123456");
+    await user.click(screen.getByRole("button", { name: /verify & enable 2fa/i }));
+
+    expect(await screen.findByText("AAAAA-11111")).toBeInTheDocument();
+    expect(screen.getByText("BBBBB-22222")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: /continue/i }));
+    expect(await screen.findByText(/welcome, admin/i)).toBeInTheDocument();
+  });
+
+  it("requires TOTP or backup code on subsequent login and supports backup code redemption", async () => {
+    const fetchMock = vi
+      .fn()
+      // Initial /api/auth/me -> 401
+      .mockResolvedValueOnce(new Response(JSON.stringify({ error: "unauthenticated" }), { status: 401 }))
+      // POST /api/auth/login -> totp_verify_required
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            status: "totp_verify_required",
+            member: { id: "m-1", username: "admin", role: "admin" },
+          }),
+          { status: 200 },
+        ),
+      )
+      // POST /api/auth/totp/verify -> 401
+      .mockResolvedValueOnce(new Response(JSON.stringify({ error: "invalid verification code" }), { status: 401 }))
+      // POST /api/auth/totp/verify -> 200
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            status: "authenticated",
+            member: { id: "m-1", username: "admin", role: "admin" },
+            used_recovery_code: true,
+          }),
+          { status: 200 },
+        ),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.type(await screen.findByLabelText(/username/i), "admin");
+    await user.type(screen.getByLabelText(/password/i), "secret-pass");
+    await user.click(screen.getByRole("button", { name: /sign in/i }));
+
+    const codeInput = await screen.findByLabelText(/verification or backup code/i);
+    await user.type(codeInput, "BAD-CODE");
+    await user.click(screen.getByRole("button", { name: /^verify$/i }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(/invalid verification code/i);
+
+    await user.clear(codeInput);
+    await user.type(codeInput, "AAAAA-11111");
+    await user.click(screen.getByRole("button", { name: /^verify$/i }));
+
+    expect(await screen.findByText(/welcome, admin/i)).toBeInTheDocument();
+  });
+
+  it("allows an authenticated member to rotate their TOTP secret and regenerate backup codes", async () => {
+    const fetchMock = vi
+      .fn()
+      // Initial /api/auth/me -> authenticated
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            status: "authenticated",
+            member: { id: "m-1", username: "admin", role: "admin" },
+          }),
+          { status: 200 },
+        ),
+      )
+      // POST /api/auth/totp/rotate/setup -> 200
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            secret: "NEWSECRETBASE32",
+            otpauth_url: "otpauth://totp/Ollin:admin?secret=NEWSECRETBASE32",
+            qr_data_url: "data:image/png;base64,NEWQR=",
+          }),
+          { status: 200 },
+        ),
+      )
+      // POST /api/auth/totp/rotate/confirm -> 200
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            recovery_codes: ["NEW11-11111", "NEW22-22222"],
+          }),
+          { status: 200 },
+        ),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const user = userEvent.setup();
+    render(<App />);
+
+    expect(await screen.findByText(/welcome, admin/i)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /security settings/i }));
+
+    await user.type(await screen.findByLabelText(/current password/i), "secret-pass");
+    await user.click(screen.getByRole("button", { name: /continue to rotate 2fa/i }));
+
+    const newQr = await screen.findByAltText(/new totp qr code/i);
+    expect(newQr).toHaveAttribute("src", "data:image/png;base64,NEWQR=");
+    expect(screen.getByText("NEWSECRETBASE32")).toBeInTheDocument();
+
+    await user.type(screen.getByLabelText(/new verification code/i), "654321");
+    await user.click(screen.getByRole("button", { name: /confirm rotation/i }));
+
+    expect(await screen.findByText("NEW11-11111")).toBeInTheDocument();
+    expect(screen.getByText("NEW22-22222")).toBeInTheDocument();
+  });
 });
