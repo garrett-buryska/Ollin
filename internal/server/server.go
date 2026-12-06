@@ -3,6 +3,7 @@ package server
 import (
 	"io/fs"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/garrett-buryska/ollin/internal/audit"
@@ -26,6 +27,7 @@ func New(pool *pgxpool.Pool, cfg config.Config) http.Handler {
 	mux.HandleFunc("POST /api/auth/logout", authHandler.Logout)
 	mux.HandleFunc("POST /api/auth/sessions/revoke-others", authHandler.RevokeOtherSessions)
 	mux.HandleFunc("GET /api/auth/me", authHandler.Me)
+	mux.HandleFunc("GET /api/auth/verify", authHandler.Verify)
 	mux.HandleFunc("POST /api/auth/totp/enroll/setup", authHandler.TOTPEnrollSetup)
 	mux.HandleFunc("POST /api/auth/totp/enroll/verify", authHandler.TOTPEnrollVerify)
 	mux.HandleFunc("POST /api/auth/totp/verify", authHandler.TOTPVerify)
@@ -67,10 +69,10 @@ func New(pool *pgxpool.Pool, cfg config.Config) http.Handler {
 	}))
 	mux.Handle("/", spaHandler())
 
-	return requireSameOrigin(cfg.Origin, mux)
+	return requireSameOrigin(cfg.EffectiveOrigins(), mux)
 }
 
-func requireSameOrigin(allowedOrigin string, next http.Handler) http.Handler {
+func requireSameOrigin(allowedOrigins []string, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method {
 		case http.MethodGet, http.MethodHead, http.MethodOptions:
@@ -78,8 +80,10 @@ func requireSameOrigin(allowedOrigin string, next http.Handler) http.Handler {
 			return
 		}
 
-		if origin := r.Header.Get("Origin"); origin != "" && allowedOrigin != "" {
-			if !strings.EqualFold(origin, allowedOrigin) {
+		if origin := r.Header.Get("Origin"); origin != "" && len(allowedOrigins) > 0 {
+			if !slices.ContainsFunc(allowedOrigins, func(candidate string) bool {
+				return strings.EqualFold(origin, candidate)
+			}) {
 				http.Error(w, `{"error":"origin not allowed"}`, http.StatusForbidden)
 				return
 			}

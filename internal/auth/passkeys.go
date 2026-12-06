@@ -8,7 +8,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/garrett-buryska/ollin/internal/config"
 	"github.com/go-webauthn/webauthn/protocol"
 	"github.com/go-webauthn/webauthn/webauthn"
 	"github.com/jackc/pgx/v5"
@@ -46,14 +45,10 @@ func (m webauthnMember) WebAuthnCredentials() []webauthn.Credential {
 }
 
 func (h *Handler) newWebAuthn() (*webauthn.WebAuthn, error) {
-	rpID := strings.TrimSpace(h.cfg.RPID)
-	if rpID == "" {
-		rpID = config.DefaultRPID(h.cfg.Origin)
-	}
 	return webauthn.New(&webauthn.Config{
-		RPID:          rpID,
+		RPID:          h.cfg.EffectiveRPID(),
 		RPDisplayName: "Ollin",
-		RPOrigins:     []string{h.cfg.Origin},
+		RPOrigins:     h.cfg.EffectiveOrigins(),
 	})
 }
 

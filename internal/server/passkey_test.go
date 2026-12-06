@@ -60,9 +60,9 @@ func (v *virtualAuthenticator) makeAttestation(t *testing.T, challengeB64 string
 	}
 
 	coseKey, err := cbor.Marshal(map[int]any{
-		1:  2, // kty: EC2
+		1:  2,  // kty: EC2
 		3:  -7, // alg: ES256
-		-1: 1, // crv: P-256
+		-1: 1,  // crv: P-256
 		-2: pad32(v.privateKey.PublicKey.X.Bytes()),
 		-3: pad32(v.privateKey.PublicKey.Y.Bytes()),
 	})
@@ -476,5 +476,112 @@ func TestPasskeyPasswordlessLoginAndOriginValidation(t *testing.T) {
 	}
 	if findSessionCookie(t, badFinishRec) != nil {
 		t.Fatal("must not issue session cookie on failed WebAuthn assertion")
+	}
+}
+
+func TestPasskeyMultiOriginSuiteRegistrationAndLogin(t *testing.T) {
+	handler := setupTestApp(t, func(cfg *config.Config) {
+		cfg.Domain = "example.com"
+		cfg.Origin = "https://ollin.example.com"
+	})
+	cookie := authenticateAdmin(t, handler)
+
+	// 1. Register Passkey from notes.example.com using RP_ID=example.com.
+	notesAuthnr := newVirtualAuthenticator(t, "example.com", "https://notes.example.com")
+	beginReq := httptest.NewRequest(http.MethodPost, "/api/auth/passkeys/register/begin", nil)
+	beginReq.Header.Set("Origin", "https://notes.example.com")
+	beginReq.AddCookie(cookie)
+	beginRec := httptest.NewRecorder()
+	handler.ServeHTTP(beginRec, beginReq)
+	if beginRec.Code != http.StatusOK {
+		t.Fatalf("register/begin expected 200, got %d: %s", beginRec.Code, beginRec.Body.String())
+	}
+
+	var regBegin struct {
+		ChallengeID string `json:"challenge_id"`
+		PublicKey   struct {
+			Challenge string `json:"challenge"`
+			RP        struct {
+				ID string `json:"id"`
+			} `json:"rp"`
+			User struct {
+				ID string `json:"id"`
+			} `json:"user"`
+		} `json:"publicKey"`
+	}
+	if err := json.NewDecoder(beginRec.Body).Decode(&regBegin); err != nil {
+		t.Fatalf("decode register/begin: %v", err)
+	}
+	if regBegin.PublicKey.RP.ID != "example.com" {
+		t.Fatalf("expected rp.id example.com, got %q", regBegin.PublicKey.RP.ID)
+	}
+	userHandle, err := base64.RawURLEncoding.DecodeString(regBegin.PublicKey.User.ID)
+	if err != nil {
+		t.Fatalf("decode user.id: %v", err)
+	}
+
+	attestation := notesAuthnr.makeAttestation(t, regBegin.PublicKey.Challenge, userHandle)
+	regFinishBody, _ := json.Marshal(map[string]any{
+		"challenge_id": regBegin.ChallengeID,
+		"label":        "Suite Key",
+		"credential":   attestation,
+	})
+	regFinishReq := httptest.NewRequest(http.MethodPost, "/api/auth/passkeys/register/finish", bytes.NewReader(regFinishBody))
+	regFinishReq.Header.Set("Content-Type", "application/json")
+	regFinishReq.Header.Set("Origin", "https://notes.example.com")
+	regFinishReq.AddCookie(cookie)
+	regFinishRec := httptest.NewRecorder()
+	handler.ServeHTTP(regFinishRec, regFinishReq)
+	if regFinishRec.Code != http.StatusCreated {
+		t.Fatalf("register/finish expected 201, got %d: %s", regFinishRec.Code, regFinishRec.Body.String())
+	}
+
+	// 2. Log in with that Passkey from calendar.example.com.
+	loginBeginReq := httptest.NewRequest(http.MethodPost, "/api/auth/passkeys/login/begin", nil)
+	loginBeginReq.Header.Set("Origin", "https://calendar.example.com")
+	loginBeginRec := httptest.NewRecorder()
+	handler.ServeHTTP(loginBeginRec, loginBeginReq)
+	if loginBeginRec.Code != http.StatusOK {
+		t.Fatalf("login/begin expected 200, got %d: %s", loginBeginRec.Code, loginBeginRec.Body.String())
+	}
+	var loginBegin struct {
+		ChallengeID string `json:"challenge_id"`
+		PublicKey   struct {
+			Challenge string `json:"challenge"`
+			RPID      string `json:"rpId"`
+		} `json:"publicKey"`
+	}
+	if err := json.NewDecoder(loginBeginRec.Body).Decode(&loginBegin); err != nil {
+		t.Fatalf("decode login/begin: %v", err)
+	}
+	if loginBegin.PublicKey.RPID != "example.com" {
+		t.Fatalf("expected rpId example.com, got %q", loginBegin.PublicKey.RPID)
+	}
+
+	calendarAuthnr := &virtualAuthenticator{
+		rpID:         "example.com",
+		origin:       "https://calendar.example.com",
+		credentialID: notesAuthnr.credentialID,
+		privateKey:   notesAuthnr.privateKey,
+		userHandle:   notesAuthnr.userHandle,
+		signCount:    notesAuthnr.signCount,
+	}
+	assertion := calendarAuthnr.makeAssertion(t, loginBegin.PublicKey.Challenge)
+	loginFinishBody, _ := json.Marshal(map[string]any{
+		"challenge_id": loginBegin.ChallengeID,
+		"credential":   assertion,
+	})
+	loginFinishReq := httptest.NewRequest(http.MethodPost, "/api/auth/passkeys/login/finish", bytes.NewReader(loginFinishBody))
+	loginFinishReq.Header.Set("Content-Type", "application/json")
+	loginFinishReq.Header.Set("Origin", "https://calendar.example.com")
+	loginFinishRec := httptest.NewRecorder()
+	handler.ServeHTTP(loginFinishRec, loginFinishReq)
+	if loginFinishRec.Code != http.StatusOK {
+		t.Fatalf("login/finish expected 200, got %d: %s", loginFinishRec.Code, loginFinishRec.Body.String())
+	}
+
+	newCookie := findSessionCookie(t, loginFinishRec)
+	if newCookie == nil || newCookie.Domain != "example.com" {
+		t.Fatalf("expected session cookie with Domain=example.com, got %+v", newCookie)
 	}
 }

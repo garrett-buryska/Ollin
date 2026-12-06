@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -135,17 +136,17 @@ type sessionInfo struct {
 	Member    Member
 }
 
-func (h *Handler) requireSession(w http.ResponseWriter, r *http.Request, allowedStates ...SessionState) (sessionInfo, bool) {
+func (h *Handler) lookupSession(r *http.Request) (sessionInfo, error) {
 	cookie, err := r.Cookie(SessionCookieName)
 	if err != nil || cookie.Value == "" {
-		writeJSONError(w, http.StatusUnauthorized, "unauthenticated")
-		return sessionInfo{}, false
+		return sessionInfo{}, pgx.ErrNoRows
 	}
 
 	tokenHash := hashToken(cookie.Value)
-	var info sessionInfo
-	info.TokenHash = tokenHash
-	info.RawToken = cookie.Value
+	info := sessionInfo{
+		TokenHash: tokenHash,
+		RawToken:  cookie.Value,
+	}
 
 	err = h.pool.QueryRow(r.Context(), `
 		SELECT m.id::text, m.username, m.role, s.state
@@ -155,6 +156,14 @@ func (h *Handler) requireSession(w http.ResponseWriter, r *http.Request, allowed
 		  AND s.expires_at > now()
 		  AND m.disabled_at IS NULL
 	`, tokenHash).Scan(&info.Member.ID, &info.Member.Username, &info.Member.Role, &info.State)
+	if err != nil {
+		return sessionInfo{}, err
+	}
+	return info, nil
+}
+
+func (h *Handler) requireSession(w http.ResponseWriter, r *http.Request, allowedStates ...SessionState) (sessionInfo, bool) {
+	info, err := h.lookupSession(r)
 	if errors.Is(err, pgx.ErrNoRows) {
 		writeJSONError(w, http.StatusUnauthorized, "unauthenticated")
 		return sessionInfo{}, false
@@ -202,6 +211,82 @@ func (h *Handler) Me(w http.ResponseWriter, r *http.Request) {
 		"status": info.State,
 		"member": info.Member,
 	})
+}
+
+// Verify validates the Member's session for reverse-proxy forward_auth requests,
+// returning 200 OK with identity headers when authenticated, 401 for API/XHR requests,
+// or 302 Found to the Ollin login page for browser navigations.
+func (h *Handler) Verify(w http.ResponseWriter, r *http.Request) {
+	info, err := h.lookupSession(r)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		writeJSONError(w, http.StatusInternalServerError, "database error")
+		return
+	}
+	if err == nil && info.State == SessionAuthenticated {
+		w.Header().Set("X-Ollin-Member-ID", info.Member.ID)
+		w.Header().Set("X-Ollin-Username", info.Member.Username)
+		w.Header().Set("X-Ollin-Role", string(info.Member.Role))
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+	if isBrowserNavigation(r) {
+		http.Redirect(w, r, buildLoginRedirectURL(r, h.cfg), http.StatusFound)
+		return
+	}
+	w.WriteHeader(http.StatusUnauthorized)
+}
+
+func isBrowserNavigation(r *http.Request) bool {
+	if r.Header.Get("X-Requested-With") != "" {
+		return false
+	}
+	if secFetchMode := strings.TrimSpace(r.Header.Get("Sec-Fetch-Mode")); secFetchMode != "" {
+		return strings.EqualFold(secFetchMode, "navigate")
+	}
+	return strings.Contains(strings.ToLower(r.Header.Get("Accept")), "text/html")
+}
+
+func buildLoginRedirectURL(r *http.Request, cfg config.Config) string {
+	ollinOrigin := cfg.OllinOrigin()
+	loginBase := ollinOrigin + "/login"
+	if ollinOrigin == "" {
+		loginBase = "/login"
+	}
+
+	host := strings.TrimSpace(r.Header.Get("X-Forwarded-Host"))
+	if host == "" || strings.ContainsAny(host, "/?#@, \t\r\n") {
+		return loginBase
+	}
+
+	proto := strings.ToLower(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")))
+	if proto == "" {
+		if strings.HasPrefix(ollinOrigin, "https://") {
+			proto = "https"
+		} else {
+			proto = "http"
+		}
+	}
+	if proto != "http" && proto != "https" {
+		return loginBase
+	}
+
+	uri := r.Header.Get("X-Forwarded-Uri")
+	if uri == "" {
+		uri = "/"
+	}
+	if !strings.HasPrefix(uri, "/") {
+		return loginBase
+	}
+
+	parsed, err := url.Parse(proto + "://" + host + uri)
+	if err != nil || parsed.User != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
+		return loginBase
+	}
+	if !cfg.IsAllowedRedirectHost(parsed.Hostname()) {
+		return loginBase
+	}
+
+	return loginBase + "?redirect=" + url.QueryEscape(parsed.String())
 }
 
 // TOTPEnrollSetup generates a pending TOTP secret and an offline QR code for an un-enrolled Member.
@@ -601,7 +686,7 @@ func (h *Handler) recordSecurityAudit(ctx context.Context, actor *Member, actorU
 }
 
 func (h *Handler) setSessionCookie(w http.ResponseWriter, r *http.Request, value string, expires time.Time, maxAge int) {
-	http.SetCookie(w, &http.Cookie{
+	cookie := &http.Cookie{
 		Name:     SessionCookieName,
 		Value:    value,
 		Path:     "/",
@@ -610,7 +695,11 @@ func (h *Handler) setSessionCookie(w http.ResponseWriter, r *http.Request, value
 		HttpOnly: true,
 		SameSite: http.SameSiteLaxMode,
 		Secure:   isSecureRequest(r, h.cfg),
-	})
+	}
+	if domain := h.cfg.CookieDomain(); domain != "" {
+		cookie.Domain = domain
+	}
+	http.SetCookie(w, cookie)
 }
 
 func generateSessionToken() (raw string, hash string, err error) {

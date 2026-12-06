@@ -5,6 +5,7 @@ import App from "./App";
 
 describe("Ollin Auth & Home Shell", () => {
   afterEach(() => {
+    vi.unstubAllGlobals();
     vi.restoreAllMocks();
   });
 
@@ -452,5 +453,245 @@ describe("Ollin Auth & Home Shell", () => {
 
     expect(await screen.findByRole("heading", { name: /join household/i })).toBeInTheDocument();
     expect(fetchMock).toHaveBeenCalledWith("/api/invites/abc-123", expect.objectContaining({ credentials: "same-origin" }));
+  });
+
+  function stubLoginLocation(origin: string, redirect: string) {
+    const assignMock = vi.fn();
+    const parsed = new URL(origin);
+    vi.stubGlobal("location", {
+      ...window.location,
+      origin: parsed.origin,
+      hostname: parsed.hostname,
+      search: `?redirect=${encodeURIComponent(redirect)}`,
+      pathname: "/login",
+      assign: assignMock,
+    });
+    return assignMock;
+  }
+
+  it("navigates to a validated redirect URL after password login", async () => {
+    const assignMock = stubLoginLocation("http://ollin.localhost:8080", "http://notes.localhost:8080/notes/123");
+
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ error: "unauthenticated" }), { status: 401 }))
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            member: { id: "m-1", username: "admin", role: "admin" },
+            status: "authenticated",
+          }),
+          { status: 200 },
+        ),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.type(await screen.findByLabelText(/username/i), "admin");
+    await user.type(screen.getByLabelText(/password/i), "secret-pass");
+    await user.click(screen.getByRole("button", { name: /^sign in$/i }));
+
+    await waitFor(() => {
+      expect(assignMock).toHaveBeenCalledWith("http://notes.localhost:8080/notes/123");
+    });
+  });
+
+  it("preserves redirect across TOTP 2FA verification and navigates upon completion", async () => {
+    const assignMock = stubLoginLocation("https://ollin.example.com", "https://calendar.example.com/events");
+
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ error: "unauthenticated" }), { status: 401 }))
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            status: "totp_verify_required",
+            member: { id: "m-1", username: "admin", role: "admin" },
+          }),
+          { status: 200 },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            member: { id: "m-1", username: "admin", role: "admin" },
+            status: "authenticated",
+          }),
+          { status: 200 },
+        ),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.type(await screen.findByLabelText(/username/i), "admin");
+    await user.type(screen.getByLabelText(/password/i), "secret-pass");
+    await user.click(screen.getByRole("button", { name: /^sign in$/i }));
+
+    const codeInput = await screen.findByLabelText(/verification or backup code/i);
+    expect(assignMock).not.toHaveBeenCalled();
+
+    await user.type(codeInput, "123456");
+    await user.click(screen.getByRole("button", { name: /^verify$/i }));
+
+    await waitFor(() => {
+      expect(assignMock).toHaveBeenCalledWith("https://calendar.example.com/events");
+    });
+  });
+
+  it("preserves redirect across TOTP 2FA enrollment and navigates upon completion", async () => {
+    const assignMock = stubLoginLocation("https://ollin.example.com", "https://notes.example.com/welcome");
+
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ error: "unauthenticated" }), { status: 401 }))
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            status: "totp_enroll_required",
+            member: { id: "m-1", username: "admin", role: "admin" },
+          }),
+          { status: 200 },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            secret: "JBSWY3DPEHPK3PXP",
+            otpauth_url: "otpauth://totp/Ollin:admin?secret=JBSWY3DPEHPK3PXP",
+            qr_data_url: "data:image/png;base64,iVBORw0KGgo=",
+          }),
+          { status: 200 },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            member: { id: "m-1", username: "admin", role: "admin" },
+            recovery_codes: ["ABCD-EFGH"],
+          }),
+          { status: 200 },
+        ),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.type(await screen.findByLabelText(/username/i), "admin");
+    await user.type(screen.getByLabelText(/password/i), "secret-pass");
+    await user.click(screen.getByRole("button", { name: /^sign in$/i }));
+
+    await user.type(await screen.findByLabelText(/verification code/i), "123456");
+    await user.click(screen.getByRole("button", { name: /verify & enable 2fa/i }));
+
+    expect(assignMock).not.toHaveBeenCalled();
+    await user.click(await screen.findByRole("button", { name: /continue to ollin/i }));
+
+    expect(assignMock).toHaveBeenCalledWith("https://notes.example.com/welcome");
+  });
+
+  it("navigates to a validated redirect URL after Passkey login", async () => {
+    const assignMock = stubLoginLocation("https://ollin.example.com", "https://notes.example.com/");
+
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ error: "unauthenticated" }), { status: 401 }))
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            challenge_id: "ch-redirect",
+            publicKey: { challenge: "AQID", timeout: 60000, rpId: "example.com" },
+          }),
+          { status: 200 },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            status: "authenticated",
+            member: { id: "m-1", username: "admin", role: "admin" },
+          }),
+          { status: 200 },
+        ),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const getMock = vi.fn().mockResolvedValue({
+      id: "cred-1",
+      rawId: new Uint8Array([1, 2, 3]).buffer,
+      type: "public-key",
+      response: {
+        clientDataJSON: new Uint8Array([4, 5]).buffer,
+        authenticatorData: new Uint8Array([6, 7]).buffer,
+        signature: new Uint8Array([8, 9]).buffer,
+        userHandle: null,
+      },
+    });
+    Object.defineProperty(navigator, "credentials", {
+      configurable: true,
+      value: { get: getMock },
+    });
+
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.click(await screen.findByRole("button", { name: /sign in with passkey/i }));
+
+    await waitFor(() => {
+      expect(assignMock).toHaveBeenCalledWith("https://notes.example.com/");
+    });
+  });
+
+  it("ignores off-domain redirect URLs and falls back to the Ollin landing page", async () => {
+    const assignMock = stubLoginLocation("https://ollin.example.com", "https://evil.com/phish");
+
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ error: "unauthenticated" }), { status: 401 }))
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            member: { id: "m-1", username: "admin", role: "admin" },
+            status: "authenticated",
+          }),
+          { status: 200 },
+        ),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.type(await screen.findByLabelText(/username/i), "admin");
+    await user.type(screen.getByLabelText(/password/i), "secret-pass");
+    await user.click(screen.getByRole("button", { name: /^sign in$/i }));
+
+    expect(await screen.findByText(/welcome, admin/i)).toBeInTheDocument();
+    expect(assignMock).not.toHaveBeenCalled();
+  });
+
+  it("redirects an already-authenticated member visiting /login with a valid redirect", async () => {
+    const assignMock = stubLoginLocation("https://ollin.example.com", "https://notes.example.com/inbox");
+
+    const fetchMock = vi.fn().mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          member: { id: "m-1", username: "admin", role: "admin" },
+          status: "authenticated",
+        }),
+        { status: 200 },
+      ),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(<App />);
+
+    await waitFor(() => {
+      expect(assignMock).toHaveBeenCalledWith("https://notes.example.com/inbox");
+    });
   });
 });
