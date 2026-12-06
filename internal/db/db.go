@@ -114,3 +114,68 @@ func SeedAdmin(ctx context.Context, pool *pgxpool.Pool, username, password strin
 
 	return nil
 }
+
+// ResetAdmin resets the Admin Member's password, clears 2FA/passkeys/disabled state, and revokes active sessions.
+func ResetAdmin(ctx context.Context, pool *pgxpool.Pool, username, password string) error {
+	if password == "" {
+		return fmt.Errorf("ADMIN_PASSWORD must be set in .env or environment")
+	}
+
+	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
+	if err != nil {
+		return fmt.Errorf("hash admin password: %w", err)
+	}
+
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("begin reset-admin tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var adminID string
+	if username != "" {
+		err = tx.QueryRow(ctx, `
+			UPDATE members
+			SET username = $1,
+			    password_hash = $2,
+			    disabled_at = NULL,
+			    totp_secret = NULL,
+			    totp_pending_secret = NULL,
+			    totp_enrolled_at = NULL,
+			    updated_at = now()
+			WHERE role = 'admin'
+			RETURNING id::text
+		`, username, string(hash)).Scan(&adminID)
+	} else {
+		err = tx.QueryRow(ctx, `
+			UPDATE members
+			SET password_hash = $1,
+			    disabled_at = NULL,
+			    totp_secret = NULL,
+			    totp_pending_secret = NULL,
+			    totp_enrolled_at = NULL,
+			    updated_at = now()
+			WHERE role = 'admin'
+			RETURNING id::text
+		`, string(hash)).Scan(&adminID)
+	}
+	if err != nil {
+		return fmt.Errorf("reset admin member: %w", err)
+	}
+
+	for _, query := range []string{
+		`DELETE FROM recovery_codes WHERE member_id = $1`,
+		`DELETE FROM passkeys WHERE member_id = $1`,
+		`DELETE FROM sessions WHERE member_id = $1`,
+	} {
+		if _, err := tx.Exec(ctx, query, adminID); err != nil {
+			return fmt.Errorf("clear admin auth data: %w", err)
+		}
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("commit reset-admin: %w", err)
+	}
+
+	return nil
+}

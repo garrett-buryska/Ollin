@@ -1,6 +1,8 @@
 import { FormEvent, useEffect, useState } from "react";
 import { loginWithPasskey } from "./lib/webauthn";
 import { NotesView } from "./components/NotesView";
+import { HouseholdAdmin } from "./components/HouseholdAdmin";
+import { InviteOnboarding } from "./components/InviteOnboarding";
 import {
   AuthStatus,
   Member,
@@ -12,7 +14,11 @@ import {
 export default function App() {
   const [member, setMember] = useState<Member | null>(null);
   const [authStatus, setAuthStatus] = useState<AuthStatus | null>(null);
-  const [view, setView] = useState<"home" | "notes" | "security">("home");
+  const [view, setView] = useState<"home" | "notes" | "security" | "household">("home");
+  const [inviteToken, setInviteToken] = useState<string | null>(() => {
+    const match = window.location.pathname.match(/^\/invite\/([^/]+)$/);
+    return match ? decodeURIComponent(match[1]) : null;
+  });
   const [checkingSession, setCheckingSession] = useState(true);
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
@@ -107,6 +113,23 @@ export default function App() {
   }
 
   if (!member) {
+    if (inviteToken) {
+      return (
+        <InviteOnboarding
+          token={inviteToken}
+          onAccepted={(newMember, status) => {
+            setMember(newMember);
+            setAuthStatus(status);
+            setInviteToken(null);
+          }}
+          onCancel={() => {
+            window.history.replaceState({}, "", "/");
+            setInviteToken(null);
+          }}
+        />
+      );
+    }
+
     return (
       <main className="flex min-h-screen items-center justify-center bg-stone-50 px-4">
         <section className="w-full max-w-sm rounded-2xl border border-stone-200 bg-white p-8 shadow-sm">
@@ -227,6 +250,15 @@ export default function App() {
             >
               Notes
             </button>
+            {member.role === "admin" && (
+              <button
+                type="button"
+                onClick={() => setView("household")}
+                className="rounded-lg border border-stone-300 px-3 py-1.5 text-sm font-medium text-stone-700 hover:bg-stone-100"
+              >
+                Invites & Members
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setView("security")}
@@ -248,6 +280,8 @@ export default function App() {
       <main className="mx-auto max-w-5xl px-6 py-10">
         {view === "notes" ? (
           <NotesView onBack={() => setView("home")} />
+        ) : view === "household" && member.role === "admin" ? (
+          <HouseholdAdmin currentMemberId={member.id} onBack={() => setView("home")} />
         ) : view === "security" ? (
           <SecuritySettingsView onBack={() => setView("home")} />
         ) : (
