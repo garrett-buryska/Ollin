@@ -4,6 +4,7 @@ import { NotesView } from "./components/NotesView";
 import { CalendarView } from "./components/CalendarView";
 import { HouseholdAdmin } from "./components/HouseholdAdmin";
 import { InviteOnboarding } from "./components/InviteOnboarding";
+import { AuditLogView } from "./components/AuditLogView";
 import {
   AuthStatus,
   Member,
@@ -15,7 +16,7 @@ import {
 export default function App() {
   const [member, setMember] = useState<Member | null>(null);
   const [authStatus, setAuthStatus] = useState<AuthStatus | null>(null);
-  const [view, setView] = useState<"home" | "notes" | "calendar" | "security" | "household">("home");
+  const [view, setView] = useState<"home" | "notes" | "calendar" | "security" | "household" | "audit">("home");
   const [inviteToken, setInviteToken] = useState<string | null>(() => {
     const match = window.location.pathname.match(/^\/invite\/([^/]+)$/);
     return match ? decodeURIComponent(match[1]) : null;
@@ -258,6 +259,13 @@ export default function App() {
             >
               Calendar
             </button>
+            <button
+              type="button"
+              onClick={() => setView("audit")}
+              className="rounded-lg border border-stone-300 px-3 py-1.5 text-sm font-medium text-stone-700 hover:bg-stone-100"
+            >
+              Audit Log
+            </button>
             {member.role === "admin" && (
               <button
                 type="button"
@@ -323,6 +331,8 @@ export default function App() {
           <CalendarView currentMember={member} onBack={() => setView("home")} />
         ) : view === "household" && member.role === "admin" ? (
           <HouseholdAdmin currentMemberId={member.id} onBack={() => setView("home")} />
+        ) : view === "audit" ? (
+          <AuditLogView currentMemberRole={member.role} onBack={() => setView("home")} />
         ) : view === "security" ? (
           <SecuritySettingsView onBack={() => setView("home")} />
         ) : (

@@ -103,6 +103,7 @@ func (h *Handler) CreateInvite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	inv.Status = InvitePending
+	h.recordSecurityAudit(r.Context(), &info.Member, info.Member.Username, "admin.invite.created", "invite", inv.ID, "", map[string]any{"expires_in_hours": hours})
 
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"token":       rawToken,
@@ -149,7 +150,8 @@ func (h *Handler) ListInvites(w http.ResponseWriter, r *http.Request) {
 
 // RevokeInvite marks an unused, unrevoked Invite as revoked.
 func (h *Handler) RevokeInvite(w http.ResponseWriter, r *http.Request) {
-	if _, ok := h.requireAdmin(w, r); !ok {
+	info, ok := h.requireAdmin(w, r)
+	if !ok {
 		return
 	}
 
@@ -167,6 +169,8 @@ func (h *Handler) RevokeInvite(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusNotFound, "invite not found or already used")
 		return
 	}
+
+	h.recordSecurityAudit(r.Context(), &info.Member, info.Member.Username, "admin.invite.revoked", "invite", inviteID, "", nil)
 
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -316,6 +320,7 @@ func (h *Handler) AcceptInvite(w http.ResponseWriter, r *http.Request) {
 	}
 
 	h.setSessionCookie(w, r, rawToken, sessionExpiresAt, int(pendingSessionDuration.Seconds()))
+	h.recordSecurityAudit(r.Context(), &member, member.Username, "invite.accepted", "invite", inviteID, member.Username, nil)
 
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"status": SessionTOTPEnrollRequired,

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/garrett-buryska/ollin/internal/audit"
 	"github.com/garrett-buryska/ollin/internal/auth"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -46,13 +47,14 @@ type Note struct {
 
 // Handler serves HTTP endpoints for Notes.
 type Handler struct {
-	pool *pgxpool.Pool
-	auth *auth.Handler
+	pool  *pgxpool.Pool
+	auth  *auth.Handler
+	audit *audit.Store
 }
 
 // NewHandler creates a notes Handler.
 func NewHandler(pool *pgxpool.Pool, authHandler *auth.Handler) *Handler {
-	return &Handler{pool: pool, auth: authHandler}
+	return &Handler{pool: pool, auth: authHandler, audit: audit.NewStore(pool)}
 }
 
 type noteInput struct {
@@ -225,6 +227,8 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	h.audit.RecordSharedMutation(r.Context(), member.ID, member.Username, audit.CategoryNote, n.ID, n.Title, "", string(n.Visibility), "note.created")
+
 	writeJSON(w, http.StatusCreated, map[string]any{"note": n})
 }
 
@@ -311,6 +315,8 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	h.audit.RecordSharedMutation(r.Context(), member.ID, member.Username, audit.CategoryNote, updated.ID, updated.Title, string(existing.Visibility), string(updated.Visibility), "note.updated")
+
 	writeJSON(w, http.StatusOK, map[string]any{"note": updated})
 }
 
@@ -359,6 +365,8 @@ func (h *Handler) ChangeVisibility(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	h.audit.RecordSharedMutation(r.Context(), member.ID, member.Username, audit.CategoryNote, updated.ID, updated.Title, string(existing.Visibility), string(updated.Visibility), "note.visibility_changed")
+
 	writeJSON(w, http.StatusOK, map[string]any{"note": updated})
 }
 
@@ -383,6 +391,8 @@ func (h *Handler) Delete(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusInternalServerError, "failed to delete note")
 		return
 	}
+
+	h.audit.RecordSharedMutation(r.Context(), member.ID, member.Username, audit.CategoryNote, existing.ID, existing.Title, string(existing.Visibility), "", "note.deleted")
 
 	w.WriteHeader(http.StatusNoContent)
 }

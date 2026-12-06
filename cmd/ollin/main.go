@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/garrett-buryska/ollin/internal/audit"
 	"github.com/garrett-buryska/ollin/internal/config"
 	"github.com/garrett-buryska/ollin/internal/db"
 	"github.com/garrett-buryska/ollin/internal/server"
@@ -48,6 +49,13 @@ func run(ctx context.Context, args []string, stdout io.Writer) error {
 			if err := db.ResetAdmin(ctx, pool, cfg.AdminUsername, cfg.AdminPassword); err != nil {
 				return fmt.Errorf("reset-admin: %w", err)
 			}
+			_ = audit.NewStore(pool).Record(ctx, audit.Input{
+				ActorUsername: cfg.AdminUsername,
+				Category:      audit.CategorySecurity,
+				Action:        "cli.admin.reset",
+				TargetType:    "member",
+				TargetLabel:   cfg.AdminUsername,
+			})
 			_, _ = fmt.Fprintln(stdout, "Admin credentials, 2FA, passkeys, and active sessions reset.")
 			return nil
 		default:
@@ -57,6 +65,31 @@ func run(ctx context.Context, args []string, stdout io.Writer) error {
 
 	if err := db.SeedAdmin(ctx, pool, cfg.AdminUsername, cfg.AdminPassword); err != nil {
 		return fmt.Errorf("seed admin: %w", err)
+	}
+
+	auditStore := audit.NewStore(pool)
+	if cfg.AuditRetentionDays > 0 {
+		if pruned, err := auditStore.PruneExpired(ctx, cfg.AuditRetentionDays, time.Now().UTC()); err != nil {
+			log.Printf("audit retention prune error: %v", err)
+		} else if pruned > 0 {
+			log.Printf("audit retention: pruned %d expired entries", pruned)
+		}
+		go func() {
+			ticker := time.NewTicker(24 * time.Hour)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case now := <-ticker.C:
+					if pruned, err := auditStore.PruneExpired(ctx, cfg.AuditRetentionDays, now); err != nil {
+						log.Printf("audit retention prune error: %v", err)
+					} else if pruned > 0 {
+						log.Printf("audit retention: pruned %d expired entries", pruned)
+					}
+				}
+			}
+		}()
 	}
 
 	srv := &http.Server{

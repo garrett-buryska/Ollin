@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 
 	"github.com/joho/godotenv"
@@ -11,28 +12,39 @@ import (
 
 // Config holds runtime configuration for the Ollin server.
 type Config struct {
-	Addr          string
-	DatabaseURL   string
-	Origin        string
-	RPID          string
-	TrustProxy    bool
-	AdminUsername string
-	AdminPassword string
+	Addr               string
+	DatabaseURL        string
+	Origin             string
+	RPID               string
+	TrustProxy         bool
+	AdminUsername      string
+	AdminPassword      string
+	AuditRetentionDays int
 }
 
 // Load reads configuration from .env (if present) and environment variables.
 func Load() (Config, error) {
 	_ = godotenv.Load()
 
+	retentionDays := 90
+	if rawRetention := strings.TrimSpace(os.Getenv("AUDIT_RETENTION_DAYS")); rawRetention != "" {
+		parsed, err := strconv.Atoi(rawRetention)
+		if err != nil || parsed < 0 {
+			return Config{}, fmt.Errorf("AUDIT_RETENTION_DAYS must be a non-negative integer")
+		}
+		retentionDays = parsed
+	}
+
 	origin := envOrDefault("ORIGIN", "http://localhost:8080")
 	cfg := Config{
-		Addr:          envOrDefault("ADDR", ":8080"),
-		DatabaseURL:   os.Getenv("DATABASE_URL"),
-		Origin:        origin,
-		RPID:          envOrDefault("RP_ID", DefaultRPID(origin)),
-		TrustProxy:    strings.EqualFold(os.Getenv("TRUST_PROXY"), "true"),
-		AdminUsername: os.Getenv("ADMIN_USERNAME"),
-		AdminPassword: os.Getenv("ADMIN_PASSWORD"),
+		Addr:               envOrDefault("ADDR", ":8080"),
+		DatabaseURL:        os.Getenv("DATABASE_URL"),
+		Origin:             origin,
+		RPID:               envOrDefault("RP_ID", DefaultRPID(origin)),
+		TrustProxy:         strings.EqualFold(os.Getenv("TRUST_PROXY"), "true"),
+		AdminUsername:      os.Getenv("ADMIN_USERNAME"),
+		AdminPassword:      os.Getenv("ADMIN_PASSWORD"),
+		AuditRetentionDays: retentionDays,
 	}
 
 	if cfg.DatabaseURL == "" {

@@ -75,16 +75,18 @@ func (h *Handler) DisableMember(w http.ResponseWriter, r *http.Request) {
 	}
 	defer func() { _ = tx.Rollback(r.Context()) }()
 
-	tag, err := tx.Exec(r.Context(), `
+	var targetUsername string
+	err = tx.QueryRow(r.Context(), `
 		UPDATE members SET disabled_at = now(), updated_at = now()
 		WHERE id = $1
-	`, targetID)
+		RETURNING username
+	`, targetID).Scan(&targetUsername)
 	if err != nil {
+		if err.Error() == "no rows in result set" {
+			writeJSONError(w, http.StatusNotFound, "member not found")
+			return
+		}
 		writeJSONError(w, http.StatusBadRequest, "invalid member id")
-		return
-	}
-	if tag.RowsAffected() == 0 {
-		writeJSONError(w, http.StatusNotFound, "member not found")
 		return
 	}
 
@@ -98,28 +100,35 @@ func (h *Handler) DisableMember(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	h.recordSecurityAudit(r.Context(), &info.Member, info.Member.Username, "admin.member.disabled", "member", targetID, targetUsername, nil)
+
 	w.WriteHeader(http.StatusNoContent)
 }
 
 // EnableMember re-enables a disabled Member.
 func (h *Handler) EnableMember(w http.ResponseWriter, r *http.Request) {
-	if _, ok := h.requireAdmin(w, r); !ok {
+	info, ok := h.requireAdmin(w, r)
+	if !ok {
 		return
 	}
 
 	targetID := r.PathValue("id")
-	tag, err := h.pool.Exec(r.Context(), `
+	var targetUsername string
+	err := h.pool.QueryRow(r.Context(), `
 		UPDATE members SET disabled_at = NULL, updated_at = now()
 		WHERE id = $1
-	`, targetID)
+		RETURNING username
+	`, targetID).Scan(&targetUsername)
 	if err != nil {
+		if err.Error() == "no rows in result set" {
+			writeJSONError(w, http.StatusNotFound, "member not found")
+			return
+		}
 		writeJSONError(w, http.StatusBadRequest, "invalid member id")
 		return
 	}
-	if tag.RowsAffected() == 0 {
-		writeJSONError(w, http.StatusNotFound, "member not found")
-		return
-	}
+
+	h.recordSecurityAudit(r.Context(), &info.Member, info.Member.Username, "admin.member.enabled", "member", targetID, targetUsername, nil)
 
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -137,22 +146,26 @@ func (h *Handler) DeleteMember(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	tag, err := h.pool.Exec(r.Context(), `DELETE FROM members WHERE id = $1`, targetID)
+	var targetUsername string
+	err := h.pool.QueryRow(r.Context(), `DELETE FROM members WHERE id = $1 RETURNING username`, targetID).Scan(&targetUsername)
 	if err != nil {
+		if err.Error() == "no rows in result set" {
+			writeJSONError(w, http.StatusNotFound, "member not found")
+			return
+		}
 		writeJSONError(w, http.StatusBadRequest, "invalid member id")
 		return
 	}
-	if tag.RowsAffected() == 0 {
-		writeJSONError(w, http.StatusNotFound, "member not found")
-		return
-	}
+
+	h.recordSecurityAudit(r.Context(), &info.Member, info.Member.Username, "admin.member.deleted", "member", targetID, targetUsername, nil)
 
 	w.WriteHeader(http.StatusNoContent)
 }
 
 // ResetMemberAuth clears a Member's TOTP secret, recovery codes, passkeys, and active sessions.
 func (h *Handler) ResetMemberAuth(w http.ResponseWriter, r *http.Request) {
-	if _, ok := h.requireAdmin(w, r); !ok {
+	info, ok := h.requireAdmin(w, r)
+	if !ok {
 		return
 	}
 
@@ -165,13 +178,13 @@ func (h *Handler) ResetMemberAuth(w http.ResponseWriter, r *http.Request) {
 	}
 	defer func() { _ = tx.Rollback(r.Context()) }()
 
-	var exists bool
-	if err := tx.QueryRow(r.Context(), `SELECT EXISTS (SELECT 1 FROM members WHERE id = $1)`, targetID).Scan(&exists); err != nil {
+	var targetUsername string
+	if err := tx.QueryRow(r.Context(), `SELECT username FROM members WHERE id = $1`, targetID).Scan(&targetUsername); err != nil {
+		if err.Error() == "no rows in result set" {
+			writeJSONError(w, http.StatusNotFound, "member not found")
+			return
+		}
 		writeJSONError(w, http.StatusBadRequest, "invalid member id")
-		return
-	}
-	if !exists {
-		writeJSONError(w, http.StatusNotFound, "member not found")
 		return
 	}
 
@@ -184,6 +197,8 @@ func (h *Handler) ResetMemberAuth(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusInternalServerError, "database error")
 		return
 	}
+
+	h.recordSecurityAudit(r.Context(), &info.Member, info.Member.Username, "admin.member.reset_auth", "member", targetID, targetUsername, nil)
 
 	w.WriteHeader(http.StatusNoContent)
 }

@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/garrett-buryska/ollin/internal/audit"
 	"github.com/garrett-buryska/ollin/internal/auth"
 	"github.com/garrett-buryska/ollin/internal/calendar"
 	"github.com/garrett-buryska/ollin/internal/config"
@@ -19,6 +20,7 @@ func New(pool *pgxpool.Pool, cfg config.Config) http.Handler {
 	authHandler := auth.NewHandler(pool, cfg)
 	notesHandler := notes.NewHandler(pool, authHandler)
 	calendarHandler := calendar.NewHandler(pool, authHandler)
+	auditStore := audit.NewStore(pool)
 
 	mux.HandleFunc("POST /api/auth/login", authHandler.Login)
 	mux.HandleFunc("POST /api/auth/logout", authHandler.Logout)
@@ -55,6 +57,13 @@ func New(pool *pgxpool.Pool, cfg config.Config) http.Handler {
 	mux.HandleFunc("GET /api/events/{id}", calendarHandler.Get)
 	mux.HandleFunc("PUT /api/events/{id}", calendarHandler.Update)
 	mux.HandleFunc("DELETE /api/events/{id}", calendarHandler.Delete)
+	mux.HandleFunc("GET /api/audit", auditStore.ListHandler(func(w http.ResponseWriter, r *http.Request) (audit.Actor, bool) {
+		m, ok := authHandler.RequireAuthenticated(w, r)
+		if !ok {
+			return audit.Actor{}, false
+		}
+		return audit.Actor{ID: m.ID, IsAdmin: m.Role == auth.RoleAdmin}, true
+	}))
 	mux.Handle("/", spaHandler())
 
 	return requireSameOrigin(cfg.Origin, mux)

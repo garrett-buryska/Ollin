@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/garrett-buryska/ollin/internal/audit"
 	"github.com/garrett-buryska/ollin/internal/auth"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -75,13 +76,14 @@ type Event struct {
 
 // Handler serves HTTP endpoints for Calendar Events.
 type Handler struct {
-	pool *pgxpool.Pool
-	auth *auth.Handler
+	pool  *pgxpool.Pool
+	auth  *auth.Handler
+	audit *audit.Store
 }
 
 // NewHandler creates a calendar Handler.
 func NewHandler(pool *pgxpool.Pool, authHandler *auth.Handler) *Handler {
-	return &Handler{pool: pool, auth: authHandler}
+	return &Handler{pool: pool, auth: authHandler, audit: audit.NewStore(pool)}
 }
 
 type eventInput struct {
@@ -275,6 +277,8 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	h.audit.RecordSharedMutation(r.Context(), member.ID, member.Username, audit.CategoryEvent, ev.ID, ev.Title, "", string(ev.Visibility), "event.created")
+
 	writeJSON(w, http.StatusCreated, map[string]any{"event": ev})
 }
 
@@ -338,6 +342,8 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	h.audit.RecordSharedMutation(r.Context(), member.ID, member.Username, audit.CategoryEvent, updated.ID, updated.Title, string(ev.Visibility), string(updated.Visibility), "event.updated")
+
 	writeJSON(w, http.StatusOK, map[string]any{"event": updated})
 }
 
@@ -362,6 +368,8 @@ func (h *Handler) Delete(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusInternalServerError, "failed to delete event")
 		return
 	}
+
+	h.audit.RecordSharedMutation(r.Context(), member.ID, member.Username, audit.CategoryEvent, ev.ID, ev.Title, string(ev.Visibility), "", "event.deleted")
 
 	w.WriteHeader(http.StatusNoContent)
 }
