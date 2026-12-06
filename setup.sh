@@ -152,10 +152,21 @@ detect_docker_bridge_gateway() {
   printf '%s' "$gw"
 }
 
+detect_docker_gid() {
+  local gid=""
+  gid="$(getent group docker 2>/dev/null | cut -d: -f3 || true)"
+  if [[ -z "$gid" && -S /var/run/docker.sock ]]; then
+    gid="$(stat -c %g /var/run/docker.sock 2>/dev/null || stat -f %g /var/run/docker.sock 2>/dev/null || true)"
+  fi
+  printf '%s' "${gid:-999}"
+}
+
 write_env_file() {
   local domain="$1"
   local pg_pass="$2"
   local admin_pass="$3"
+  local docker_gid
+  docker_gid="$(detect_docker_gid)"
 
   run_root mkdir -p "$OLLIN_DIR"
   if [[ -n "$SUDO" ]]; then
@@ -177,6 +188,7 @@ ADMIN_PASSWORD=${admin_pass}
 AUDIT_RETENTION_DAYS=90
 
 DOCKER_SOCKET=/var/run/docker.sock
+DOCKER_GID=${docker_gid}
 CADDY_ADMIN_URL=http://host.docker.internal:2019
 EOF
   install -m 0600 "$tmp_env" "$ENV_FILE"

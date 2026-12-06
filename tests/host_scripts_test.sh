@@ -149,6 +149,8 @@ EOF
   assert_contains "$env_content" "ADMIN_PASSWORD=super-secret-admin" ".env ADMIN_PASSWORD"
   assert_contains "$env_content" "TRUST_PROXY=true" ".env TRUST_PROXY"
   assert_contains "$env_content" "CADDY_ADMIN_URL=http://host.docker.internal:2019" ".env CADDY_ADMIN_URL"
+  assert_contains "$env_content" "DOCKER_GID=" ".env DOCKER_GID for docker socket access"
+  assert_contains "$(cat "${ollin_dir}/compose.yml")" "DOCKER_GID" "compose.yml grants docker socket group"
 
   # compose.yml synced
   [[ -f "${ollin_dir}/compose.yml" ]] || fail "compose.yml was not synced"

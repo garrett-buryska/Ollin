@@ -25,6 +25,9 @@ services:
       - "127.0.0.1:8080:8080"
     extra_hosts:
       - "host.docker.internal:host-gateway"
+    # Grants the non-root ollin user access to the host Docker socket (set by setup.sh).
+    group_add:
+      - "${DOCKER_GID:-999}"
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
     environment:
