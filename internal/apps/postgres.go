@@ -72,6 +72,13 @@ func provisionAppDatabase(ctx context.Context, pool *pgxpool.Pool, baseDatabaseU
 		return provisionedDB{}, fmt.Errorf("grant database %s to %s: %w", dbName, roleName, err)
 	}
 
+	var currentDB string
+	if err := pool.QueryRow(ctx, `SELECT current_database()`).Scan(&currentDB); err == nil && currentDB != "" {
+		coreIdent := pgx.Identifier{currentDB}.Sanitize()
+		_, _ = pool.Exec(ctx, fmt.Sprintf(`GRANT CONNECT ON DATABASE %s TO CURRENT_USER`, coreIdent))
+		_, _ = pool.Exec(ctx, fmt.Sprintf(`REVOKE CONNECT ON DATABASE %s FROM PUBLIC`, coreIdent))
+	}
+
 	appURL, err := buildAppDatabaseURL(baseDatabaseURL, roleName, password, dbName)
 	if err != nil {
 		return provisionedDB{}, err

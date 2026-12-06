@@ -271,10 +271,6 @@ func (m *Manager) Detach(ctx context.Context, actor Actor, appID string, deleteD
 		}
 	}
 
-	if _, err := m.pool.Exec(ctx, `DELETE FROM installed_apps WHERE id = $1`, app.ID); err != nil {
-		return err
-	}
-
 	if deleteData {
 		if app.DatabaseName != "" || app.DatabaseUser != "" {
 			if err := dropAppDatabase(ctx, m.pool, app.DatabaseName, app.DatabaseUser); err != nil {
@@ -290,6 +286,10 @@ func (m *Manager) Detach(ctx context.Context, actor Actor, appID string, deleteD
 				}
 			}
 		}
+	}
+
+	if _, err := m.pool.Exec(ctx, `DELETE FROM installed_apps WHERE id = $1`, app.ID); err != nil {
+		return err
 	}
 
 	meta := map[string]any{

@@ -114,6 +114,16 @@ export function AppsAdmin({ onBack }: AppsAdminProps) {
     }
   }
 
+  function openDetachConfirm(appId: string) {
+    setDetachingAppId(appId);
+    setDeleteDataOnDetach(false);
+  }
+
+  function closeDetachConfirm() {
+    setDetachingAppId(null);
+    setDeleteDataOnDetach(false);
+  }
+
   async function handleDetach(appId: string) {
     setError(null);
     setDetaching(true);
@@ -130,8 +140,7 @@ export function AppsAdmin({ onBack }: AppsAdminProps) {
         return;
       }
       setApps((prev) => prev.filter((item) => item.id !== appId));
-      setDetachingAppId(null);
-      setDeleteDataOnDetach(false);
+      closeDetachConfirm();
     } catch {
       setError("Unable to reach server");
     } finally {
@@ -333,10 +342,7 @@ export function AppsAdmin({ onBack }: AppsAdminProps) {
                       <button
                         type="button"
                         disabled={detaching}
-                        onClick={() => {
-                          setDetachingAppId(null);
-                          setDeleteDataOnDetach(false);
-                        }}
+                        onClick={closeDetachConfirm}
                         className="rounded-md border border-stone-300 bg-white px-2.5 py-1 text-xs font-medium text-stone-700 hover:bg-stone-100"
                       >
                         Cancel
@@ -345,10 +351,7 @@ export function AppsAdmin({ onBack }: AppsAdminProps) {
                   ) : (
                     <button
                       type="button"
-                      onClick={() => {
-                        setDetachingAppId(app.id);
-                        setDeleteDataOnDetach(false);
-                      }}
+                      onClick={() => openDetachConfirm(app.id)}
                       className="rounded-lg border border-red-300 px-3 py-1.5 text-sm font-medium text-red-700 hover:bg-red-50"
                     >
                       Detach

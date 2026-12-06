@@ -341,16 +341,11 @@ func TestAttachAppPostgresProvisioningAndIsolation(t *testing.T) {
 	_, _, adminCookie := enrollAdminTOTP(t, handler)
 
 	ctx := context.Background()
-	cleanupAppDB := func(name string) {
-		_, _ = pool.Exec(ctx, `SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()`, name)
-		_, _ = pool.Exec(ctx, `DROP DATABASE IF EXISTS "`+name+`"`)
-		_, _ = pool.Exec(ctx, `DROP ROLE IF EXISTS "`+name+`"`)
-	}
-	cleanupAppDB("ollin_app_notes")
-	cleanupAppDB("ollin_app_calendar")
+	cleanupAppDB(ctx, pool, "ollin_app_notes")
+	cleanupAppDB(ctx, pool, "ollin_app_calendar")
 	t.Cleanup(func() {
-		cleanupAppDB("ollin_app_notes")
-		cleanupAppDB("ollin_app_calendar")
+		cleanupAppDB(ctx, pool, "ollin_app_notes")
+		cleanupAppDB(ctx, pool, "ollin_app_calendar")
 	})
 
 	attachWithDB := func(subdomain string) apps.App {
@@ -388,17 +383,7 @@ func TestAttachAppPostgresProvisioningAndIsolation(t *testing.T) {
 
 	_ = attachWithDB("calendar")
 
-	findEnv := func(spec apps.ContainerSpec, key string) string {
-		prefix := key + "="
-		for _, kv := range spec.Env {
-			if strings.HasPrefix(kv, prefix) {
-				return strings.TrimPrefix(kv, prefix)
-			}
-		}
-		return ""
-	}
-
-	notesDBURL := findEnv(docker.createdSpecs[0], "DATABASE_URL")
+	notesDBURL := findContainerEnv(docker.createdSpecs[0], "DATABASE_URL")
 	if notesDBURL == "" || !strings.Contains(notesDBURL, "/ollin_app_notes") {
 		t.Fatalf("expected DATABASE_URL for notes, got %q", notesDBURL)
 	}
@@ -453,13 +438,8 @@ func TestDetachAppPreservesDataByDefaultAndDeletesWhenRequested(t *testing.T) {
 	memberCookie := createAndLoginMember(t, handler, pool, adminCookie, "bob", "member-pass-1234")
 
 	ctx := context.Background()
-	cleanupAppDB := func(name string) {
-		_, _ = pool.Exec(ctx, `SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()`, name)
-		_, _ = pool.Exec(ctx, `DROP DATABASE IF EXISTS "`+name+`"`)
-		_, _ = pool.Exec(ctx, `DROP ROLE IF EXISTS "`+name+`"`)
-	}
-	cleanupAppDB("ollin_app_notes")
-	t.Cleanup(func() { cleanupAppDB("ollin_app_notes") })
+	cleanupAppDB(ctx, pool, "ollin_app_notes")
+	t.Cleanup(func() { cleanupAppDB(ctx, pool, "ollin_app_notes") })
 
 	attachNotes := func() apps.App {
 		body, _ := json.Marshal(map[string]any{
@@ -488,12 +468,7 @@ func TestDetachAppPreservesDataByDefaultAndDeletesWhenRequested(t *testing.T) {
 	app1 := attachNotes()
 
 	// Write a row into the app's DB to prove preservation across default detach + re-attach.
-	var notesDBURL string
-	for _, kv := range docker.createdSpecs[0].Env {
-		if strings.HasPrefix(kv, "DATABASE_URL=") {
-			notesDBURL = strings.TrimPrefix(kv, "DATABASE_URL=")
-		}
-	}
+	notesDBURL := findContainerEnv(docker.createdSpecs[0], "DATABASE_URL")
 	notesPool, err := pgxpool.New(ctx, notesDBURL)
 	if err != nil {
 		t.Fatalf("connect notes db: %v", err)
@@ -540,12 +515,7 @@ func TestDetachAppPreservesDataByDefaultAndDeletesWhenRequested(t *testing.T) {
 
 	// Re-attach and verify preserved data is still intact.
 	app2 := attachNotes()
-	var notesDBURL2 string
-	for _, kv := range docker.createdSpecs[1].Env {
-		if strings.HasPrefix(kv, "DATABASE_URL=") {
-			notesDBURL2 = strings.TrimPrefix(kv, "DATABASE_URL=")
-		}
-	}
+	notesDBURL2 := findContainerEnv(docker.createdSpecs[1], "DATABASE_URL")
 	notesPool2, err := pgxpool.New(ctx, notesDBURL2)
 	if err != nil {
 		t.Fatalf("reconnect notes db: %v", err)
@@ -639,4 +609,20 @@ func createAndLoginMember(t *testing.T, handler http.Handler, _ *pgxpool.Pool, a
 		t.Fatalf("member totp verify status = %d: %s", verifyRec.Code, verifyRec.Body.String())
 	}
 	return cookie
+}
+
+func cleanupAppDB(ctx context.Context, pool *pgxpool.Pool, name string) {
+	_, _ = pool.Exec(ctx, `SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()`, name)
+	_, _ = pool.Exec(ctx, `DROP DATABASE IF EXISTS "`+name+`"`)
+	_, _ = pool.Exec(ctx, `DROP ROLE IF EXISTS "`+name+`"`)
+}
+
+func findContainerEnv(spec apps.ContainerSpec, key string) string {
+	prefix := key + "="
+	for _, kv := range spec.Env {
+		if strings.HasPrefix(kv, prefix) {
+			return strings.TrimPrefix(kv, prefix)
+		}
+	}
+	return ""
 }
