@@ -171,4 +171,124 @@ describe("CalendarView", () => {
     });
     expect(screen.queryByText("Holiday")).not.toBeInTheDocument();
   });
+
+  it("creates, edits, and deletes a recurring event series", async () => {
+    const baseSeries = {
+      id: "ev-rec-1",
+      owner_id: "m-1",
+      owner_name: "admin",
+      title: "Weekly Sync",
+      description: "Team check-in",
+      start_at: "2026-12-03T15:00:00Z",
+      end_at: "2026-12-03T16:00:00Z",
+      all_day: false,
+      timezone: "UTC",
+      visibility: "private" as const,
+      recurrence: "weekly" as const,
+      created_at: "2026-12-01T12:00:00Z",
+      updated_at: "2026-12-01T12:00:00Z",
+    };
+    const expandedWeekly = [
+      {
+        ...baseSeries,
+        start_at: "2026-12-03T15:00:00Z",
+        end_at: "2026-12-03T16:00:00Z",
+        series_start_at: baseSeries.start_at,
+        series_end_at: baseSeries.end_at,
+      },
+      {
+        ...baseSeries,
+        start_at: "2026-12-10T15:00:00Z",
+        end_at: "2026-12-10T16:00:00Z",
+        series_start_at: baseSeries.start_at,
+        series_end_at: baseSeries.end_at,
+      },
+    ];
+    const updatedSeries = {
+      ...baseSeries,
+      title: "Daily Sync",
+      recurrence: "daily" as const,
+    };
+    const expandedDaily = [
+      {
+        ...updatedSeries,
+        start_at: "2026-12-03T15:00:00Z",
+        end_at: "2026-12-03T16:00:00Z",
+        series_start_at: updatedSeries.start_at,
+        series_end_at: updatedSeries.end_at,
+      },
+      {
+        ...updatedSeries,
+        start_at: "2026-12-04T15:00:00Z",
+        end_at: "2026-12-04T16:00:00Z",
+        series_start_at: updatedSeries.start_at,
+        series_end_at: updatedSeries.end_at,
+      },
+    ];
+
+    const fetchMock = vi
+      .fn()
+      // Initial GET
+      .mockResolvedValueOnce(new Response(JSON.stringify({ events: [] }), { status: 200 }))
+      // POST /api/events
+      .mockResolvedValueOnce(new Response(JSON.stringify({ event: baseSeries }), { status: 201 }))
+      // Reload GET after creating recurring event
+      .mockResolvedValueOnce(new Response(JSON.stringify({ events: expandedWeekly }), { status: 200 }))
+      // PUT /api/events/ev-rec-1
+      .mockResolvedValueOnce(new Response(JSON.stringify({ event: updatedSeries }), { status: 200 }))
+      // Reload GET after editing recurring event
+      .mockResolvedValueOnce(new Response(JSON.stringify({ events: expandedDaily }), { status: 200 }))
+      // DELETE /api/events/ev-rec-1
+      .mockResolvedValueOnce(new Response(null, { status: 204 }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const user = userEvent.setup();
+    render(
+      <CalendarView
+        currentMember={currentMember}
+        initialDate={new Date("2026-12-10T12:00:00Z")}
+      />,
+    );
+
+    await screen.findByText("December 2026");
+
+    // Create a weekly recurring event
+    await user.click(screen.getByRole("button", { name: /new event/i }));
+    await user.type(screen.getByLabelText(/title/i), "Weekly Sync");
+    await user.selectOptions(screen.getByLabelText(/recurrence/i), "weekly");
+    await user.click(screen.getByRole("button", { name: /create event/i }));
+
+    // Both expanded weekly occurrences appear
+    expect(await screen.findAllByRole("button", { name: "Weekly Sync" })).toHaveLength(2);
+    const postCall = fetchMock.mock.calls[1];
+    expect(JSON.parse(postCall[1].body as string).recurrence).toBe("weekly");
+
+    // Click the second occurrence (Dec 10); modal should load the series anchor start/end (Dec 03)
+    const occButtons = screen.getAllByRole("button", { name: "Weekly Sync" });
+    await user.click(occButtons[1]);
+    expect((screen.getByLabelText(/recurrence/i) as HTMLSelectElement).value).toBe("weekly");
+    expect((screen.getByLabelText(/^start$/i) as HTMLInputElement).value).toMatch(/^2026-12-03T/);
+
+    // Edit entire series to Daily Sync
+    const titleInput = screen.getByLabelText(/title/i);
+    await user.clear(titleInput);
+    await user.type(titleInput, "Daily Sync");
+    await user.selectOptions(screen.getByLabelText(/recurrence/i), "daily");
+    await user.click(screen.getByRole("button", { name: /save changes/i }));
+
+    expect(await screen.findAllByRole("button", { name: "Daily Sync" })).toHaveLength(2);
+    const putCall = fetchMock.mock.calls[3];
+    expect(putCall[0]).toBe("/api/events/ev-rec-1");
+    expect(JSON.parse(putCall[1].body as string).recurrence).toBe("daily");
+
+    // Delete entire series with confirmation
+    await user.click(screen.getAllByRole("button", { name: "Daily Sync" })[0]);
+    await user.click(screen.getByRole("button", { name: /^delete$/i }));
+    expect(screen.getByText(/delete entire series\?/i)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /confirm delete/i }));
+
+    await waitFor(() => {
+      expect(screen.queryByText("Daily Sync")).not.toBeInTheDocument();
+    });
+  });
 });

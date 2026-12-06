@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"sort"
 	"strings"
 	"time"
 
@@ -21,8 +22,28 @@ const (
 	VisibilityHouseholdEdit Visibility = "household_edit"
 )
 
+// RecurrenceRule controls how often a Calendar Event repeats.
+type RecurrenceRule string
+
+const (
+	RecurrenceNone    RecurrenceRule = "none"
+	RecurrenceDaily   RecurrenceRule = "daily"
+	RecurrenceWeekly  RecurrenceRule = "weekly"
+	RecurrenceMonthly RecurrenceRule = "monthly"
+	RecurrenceYearly  RecurrenceRule = "yearly"
+)
+
+func (r RecurrenceRule) isValid() bool {
+	switch r {
+	case RecurrenceNone, RecurrenceDaily, RecurrenceWeekly, RecurrenceMonthly, RecurrenceYearly:
+		return true
+	default:
+		return false
+	}
+}
+
 const eventSelectColumns = `e.id::text, e.owner_id::text, m.username, e.title, e.description,
-	e.start_at, e.end_at, e.all_day, e.timezone, e.visibility, e.created_at, e.updated_at`
+	e.start_at, e.end_at, e.all_day, e.timezone, e.visibility, e.recurrence, e.created_at, e.updated_at`
 
 func (v Visibility) isValid() bool {
 	switch v {
@@ -40,13 +61,16 @@ type Event struct {
 	OwnerName   string     `json:"owner_name,omitempty"`
 	Title       string     `json:"title"`
 	Description string     `json:"description"`
-	StartAt     time.Time  `json:"start_at"`
-	EndAt       time.Time  `json:"end_at"`
-	AllDay      bool       `json:"all_day"`
-	Timezone    string     `json:"timezone"`
-	Visibility  Visibility `json:"visibility"`
-	CreatedAt   time.Time  `json:"created_at"`
-	UpdatedAt   time.Time  `json:"updated_at"`
+	StartAt       time.Time      `json:"start_at"`
+	EndAt         time.Time      `json:"end_at"`
+	SeriesStartAt *time.Time     `json:"series_start_at,omitempty"`
+	SeriesEndAt   *time.Time     `json:"series_end_at,omitempty"`
+	AllDay        bool           `json:"all_day"`
+	Timezone    string         `json:"timezone"`
+	Visibility  Visibility     `json:"visibility"`
+	Recurrence  RecurrenceRule `json:"recurrence"`
+	CreatedAt   time.Time      `json:"created_at"`
+	UpdatedAt   time.Time      `json:"updated_at"`
 }
 
 // Handler serves HTTP endpoints for Calendar Events.
@@ -63,14 +87,17 @@ func NewHandler(pool *pgxpool.Pool, authHandler *auth.Handler) *Handler {
 type eventInput struct {
 	Title       string     `json:"title"`
 	Description string     `json:"description"`
-	StartAt     time.Time  `json:"start_at"`
-	EndAt       time.Time  `json:"end_at"`
-	AllDay      bool       `json:"all_day"`
-	Timezone    string     `json:"timezone"`
-	Visibility  Visibility `json:"visibility"`
+	StartAt       time.Time      `json:"start_at"`
+	EndAt         time.Time      `json:"end_at"`
+	SeriesStartAt *time.Time     `json:"series_start_at,omitempty"`
+	SeriesEndAt   *time.Time     `json:"series_end_at,omitempty"`
+	AllDay        bool           `json:"all_day"`
+	Timezone    string         `json:"timezone"`
+	Visibility  Visibility     `json:"visibility"`
+	Recurrence  RecurrenceRule `json:"recurrence"`
 }
 
-func decodeEventInput(w http.ResponseWriter, r *http.Request, defaultVisibility Visibility) (eventInput, bool) {
+func decodeEventInput(w http.ResponseWriter, r *http.Request, defaultVisibility Visibility, defaultRecurrence RecurrenceRule) (eventInput, bool) {
 	var req eventInput
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSONError(w, http.StatusBadRequest, "invalid request body")
@@ -109,6 +136,14 @@ func decodeEventInput(w http.ResponseWriter, r *http.Request, defaultVisibility 
 		return eventInput{}, false
 	}
 
+	if req.Recurrence == "" {
+		req.Recurrence = defaultRecurrence
+	}
+	if !req.Recurrence.isValid() {
+		writeJSONError(w, http.StatusBadRequest, "invalid recurrence")
+		return eventInput{}, false
+	}
+
 	return req, true
 }
 
@@ -138,6 +173,7 @@ func scanEvent(row pgx.Row) (Event, error) {
 		&ev.AllDay,
 		&ev.Timezone,
 		&ev.Visibility,
+		&ev.Recurrence,
 		&ev.CreatedAt,
 		&ev.UpdatedAt,
 	)
@@ -172,8 +208,11 @@ func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 		FROM events e
 		JOIN members m ON m.id = e.owner_id
 		WHERE (e.owner_id = $1 OR e.visibility IN ('household_view', 'household_edit'))
-		  AND ($2::timestamptz IS NULL OR e.end_at >= $2)
-		  AND ($3::timestamptz IS NULL OR e.start_at <= $3)
+		  AND (
+			(e.recurrence = 'none' AND ($2::timestamptz IS NULL OR e.end_at >= $2) AND ($3::timestamptz IS NULL OR e.start_at <= $3))
+			OR
+			(e.recurrence <> 'none' AND ($3::timestamptz IS NULL OR e.start_at <= $3))
+		  )
 		ORDER BY e.start_at ASC, e.created_at ASC
 	`, member.ID, startFilter, endFilter)
 	if err != nil {
@@ -189,12 +228,23 @@ func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 			writeJSONError(w, http.StatusInternalServerError, "database error")
 			return
 		}
-		items = append(items, ev)
+		if ev.Recurrence != RecurrenceNone && startFilter != nil && endFilter != nil {
+			items = append(items, expandRecurringEvent(ev, *startFilter, *endFilter)...)
+		} else {
+			items = append(items, ev)
+		}
 	}
 	if err := rows.Err(); err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "database error")
 		return
 	}
+
+	sort.SliceStable(items, func(i, j int) bool {
+		if !items[i].StartAt.Equal(items[j].StartAt) {
+			return items[i].StartAt.Before(items[j].StartAt)
+		}
+		return items[i].CreatedAt.Before(items[j].CreatedAt)
+	})
 
 	writeJSON(w, http.StatusOK, map[string]any{"events": items})
 }
@@ -206,22 +256,22 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	input, ok := decodeEventInput(w, r, VisibilityPrivate)
+	input, ok := decodeEventInput(w, r, VisibilityPrivate, RecurrenceNone)
 	if !ok {
 		return
 	}
 
 	ev, err := scanEvent(h.pool.QueryRow(r.Context(), `
 		WITH inserted AS (
-			INSERT INTO events (owner_id, title, description, start_at, end_at, all_day, timezone, visibility)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-			RETURNING id, owner_id, title, description, start_at, end_at, all_day, timezone, visibility, created_at, updated_at
+			INSERT INTO events (owner_id, title, description, start_at, end_at, all_day, timezone, visibility, recurrence)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+			RETURNING id, owner_id, title, description, start_at, end_at, all_day, timezone, visibility, recurrence, created_at, updated_at
 		)
 		SELECT i.id::text, i.owner_id::text, m.username, i.title, i.description,
-		       i.start_at, i.end_at, i.all_day, i.timezone, i.visibility, i.created_at, i.updated_at
+		       i.start_at, i.end_at, i.all_day, i.timezone, i.visibility, i.recurrence, i.created_at, i.updated_at
 		FROM inserted i
 		JOIN members m ON m.id = i.owner_id
-	`, member.ID, input.Title, input.Description, input.StartAt, input.EndAt, input.AllDay, input.Timezone, string(input.Visibility)))
+	`, member.ID, input.Title, input.Description, input.StartAt, input.EndAt, input.AllDay, input.Timezone, string(input.Visibility), string(input.Recurrence)))
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "failed to create event")
 		return
@@ -262,7 +312,7 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	input, ok := decodeEventInput(w, r, ev.Visibility)
+	input, ok := decodeEventInput(w, r, ev.Visibility, ev.Recurrence)
 	if !ok {
 		return
 	}
@@ -276,15 +326,15 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 		WITH upd AS (
 			UPDATE events
 			SET title = $1, description = $2, start_at = $3, end_at = $4,
-			    all_day = $5, timezone = $6, visibility = $7, updated_at = now()
-			WHERE id::text = $8
-			RETURNING id, owner_id, title, description, start_at, end_at, all_day, timezone, visibility, created_at, updated_at
+			    all_day = $5, timezone = $6, visibility = $7, recurrence = $8, updated_at = now()
+			WHERE id::text = $9
+			RETURNING id, owner_id, title, description, start_at, end_at, all_day, timezone, visibility, recurrence, created_at, updated_at
 		)
 		SELECT u.id::text, u.owner_id::text, m.username, u.title, u.description,
-		       u.start_at, u.end_at, u.all_day, u.timezone, u.visibility, u.created_at, u.updated_at
+		       u.start_at, u.end_at, u.all_day, u.timezone, u.visibility, u.recurrence, u.created_at, u.updated_at
 		FROM upd u
 		JOIN members m ON m.id = u.owner_id
-	`, input.Title, input.Description, input.StartAt, input.EndAt, input.AllDay, input.Timezone, string(input.Visibility), ev.ID))
+	`, input.Title, input.Description, input.StartAt, input.EndAt, input.AllDay, input.Timezone, string(input.Visibility), string(input.Recurrence), ev.ID))
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "failed to update event")
 		return
@@ -348,4 +398,63 @@ func writeJSON(w http.ResponseWriter, status int, payload any) {
 
 func writeJSONError(w http.ResponseWriter, status int, msg string) {
 	writeJSON(w, status, map[string]string{"error": msg})
+}
+
+func expandRecurringEvent(ev Event, rangeStart, rangeEnd time.Time) []Event {
+	loc := time.UTC
+	if !ev.AllDay {
+		if loaded, err := time.LoadLocation(ev.Timezone); err == nil {
+			loc = loaded
+		}
+	}
+
+	duration := ev.EndAt.Sub(ev.StartAt)
+	baseStart := ev.StartAt.In(loc)
+	seriesStart := ev.StartAt
+	seriesEnd := ev.EndAt
+
+	step := 0
+	if ev.Recurrence == RecurrenceDaily && rangeStart.After(ev.EndAt) {
+		if days := int(rangeStart.Sub(ev.EndAt)/(24*time.Hour)) - 2; days > 0 {
+			step = days
+		}
+	} else if ev.Recurrence == RecurrenceWeekly && rangeStart.After(ev.EndAt) {
+		if weeks := int(rangeStart.Sub(ev.EndAt)/(7*24*time.Hour)) - 2; weeks > 0 {
+			step = weeks
+		}
+	}
+
+	const maxExpandedOccurrences = 2000
+	var out []Event
+	for ; len(out) < maxExpandedOccurrences; step++ {
+		occStart := stepOccurrenceStart(baseStart, ev.Recurrence, step)
+		if occStart.After(rangeEnd) {
+			break
+		}
+		occEnd := occStart.Add(duration)
+		if !occEnd.Before(rangeStart) {
+			occ := ev
+			occ.StartAt = occStart.UTC()
+			occ.EndAt = occEnd.UTC()
+			occ.SeriesStartAt = &seriesStart
+			occ.SeriesEndAt = &seriesEnd
+			out = append(out, occ)
+		}
+	}
+	return out
+}
+
+func stepOccurrenceStart(base time.Time, rule RecurrenceRule, step int) time.Time {
+	switch rule {
+	case RecurrenceDaily:
+		return base.AddDate(0, 0, step)
+	case RecurrenceWeekly:
+		return base.AddDate(0, 0, step*7)
+	case RecurrenceMonthly:
+		return base.AddDate(0, step, 0)
+	case RecurrenceYearly:
+		return base.AddDate(step, 0, 0)
+	default:
+		return base
+	}
 }

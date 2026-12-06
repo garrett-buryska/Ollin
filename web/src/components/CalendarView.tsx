@@ -1,6 +1,7 @@
 import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
 
 export type EventVisibility = "private" | "household_view" | "household_edit";
+export type RecurrenceRule = "none" | "daily" | "weekly" | "monthly" | "yearly";
 export type CalendarMode = "month" | "week" | "day";
 
 export interface CalendarEvent {
@@ -11,9 +12,12 @@ export interface CalendarEvent {
   description: string;
   start_at: string;
   end_at: string;
+  series_start_at?: string;
+  series_end_at?: string;
   all_day: boolean;
   timezone: string;
   visibility: EventVisibility;
+  recurrence?: RecurrenceRule;
   created_at: string;
   updated_at: string;
 }
@@ -192,6 +196,7 @@ export function CalendarView({ currentMember, onBack, initialDate }: CalendarVie
   const [endValue, setEndValue] = useState("");
   const [timezone, setTimezone] = useState<string>(() => getLocalTimezone());
   const [visibility, setVisibility] = useState<EventVisibility>("private");
+  const [recurrence, setRecurrence] = useState<RecurrenceRule>("none");
   const [saving, setSaving] = useState(false);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
@@ -277,25 +282,29 @@ export function CalendarView({ currentMember, onBack, initialDate }: CalendarVie
     setEndValue(`${dayKey}T10:00`);
     setTimezone(getLocalTimezone());
     setVisibility("private");
+    setRecurrence("none");
     setConfirmingDelete(false);
     setError(null);
     setModalOpen(true);
   }
 
   function openEventModal(ev: CalendarEvent) {
+    const anchorStart = ev.series_start_at ?? ev.start_at;
+    const anchorEnd = ev.series_end_at ?? ev.end_at;
     setEditingEvent(ev);
     setTitle(ev.title);
     setDescription(ev.description);
     setAllDay(ev.all_day);
     if (ev.all_day) {
-      setStartValue(ev.start_at.slice(0, 10));
-      setEndValue(ev.end_at.slice(0, 10));
+      setStartValue(anchorStart.slice(0, 10));
+      setEndValue(anchorEnd.slice(0, 10));
     } else {
-      setStartValue(toDatetimeLocalValue(ev.start_at, ev.timezone || "UTC"));
-      setEndValue(toDatetimeLocalValue(ev.end_at, ev.timezone || "UTC"));
+      setStartValue(toDatetimeLocalValue(anchorStart, ev.timezone || "UTC"));
+      setEndValue(toDatetimeLocalValue(anchorEnd, ev.timezone || "UTC"));
     }
     setTimezone(ev.timezone || "UTC");
     setVisibility(ev.visibility);
+    setRecurrence(ev.recurrence ?? "none");
     setConfirmingDelete(false);
     setError(null);
     setModalOpen(true);
@@ -340,6 +349,7 @@ export function CalendarView({ currentMember, onBack, initialDate }: CalendarVie
       all_day: allDay,
       timezone,
       visibility,
+      recurrence,
     };
 
     try {
@@ -356,12 +366,18 @@ export function CalendarView({ currentMember, onBack, initialDate }: CalendarVie
         return;
       }
       const data = (await res.json()) as { event: CalendarEvent };
-      setEvents((prev) =>
-        editingEvent
-          ? prev.map((ev) => (ev.id === data.event.id ? data.event : ev))
-          : [...prev, data.event],
-      );
+      const involvesRecurrence =
+        recurrence !== "none" || (editingEvent?.recurrence && editingEvent.recurrence !== "none");
       setModalOpen(false);
+      if (involvesRecurrence) {
+        await loadEvents();
+      } else {
+        setEvents((prev) =>
+          editingEvent
+            ? prev.map((ev) => (ev.id === data.event.id ? data.event : ev))
+            : [...prev, data.event],
+        );
+      }
     } catch {
       setError("Unable to reach server");
     } finally {
@@ -555,7 +571,7 @@ export function CalendarView({ currentMember, onBack, initialDate }: CalendarVie
                   <div className="mt-1 space-y-1">
                     {dayItems.map((ev) => (
                       <button
-                        key={ev.id}
+                        key={`${ev.id}-${ev.start_at}`}
                         type="button"
                         onClick={() => openEventModal(ev)}
                         className="block w-full truncate rounded bg-stone-100 px-1.5 py-0.5 text-left text-xs font-medium text-stone-800 hover:bg-stone-200"
@@ -608,7 +624,7 @@ export function CalendarView({ currentMember, onBack, initialDate }: CalendarVie
                   ) : (
                     dayItems.map((ev) => (
                       <button
-                        key={ev.id}
+                        key={`${ev.id}-${ev.start_at}`}
                         type="button"
                         onClick={() => openEventModal(ev)}
                         className="block w-full rounded-lg border border-stone-200 bg-stone-50 p-2 text-left hover:border-stone-400"
@@ -638,7 +654,7 @@ export function CalendarView({ currentMember, onBack, initialDate }: CalendarVie
           ) : (
             <ul className="space-y-3">
               {dayEvents.map((ev) => (
-                <li key={ev.id}>
+                <li key={`${ev.id}-${ev.start_at}`}>
                   <button
                     type="button"
                     onClick={() => openEventModal(ev)}
@@ -795,6 +811,25 @@ export function CalendarView({ currentMember, onBack, initialDate }: CalendarVie
                 </div>
               </div>
 
+              <div>
+                <label htmlFor="event-recurrence" className="block text-sm font-medium text-stone-700">
+                  Recurrence
+                </label>
+                <select
+                  id="event-recurrence"
+                  disabled={!canEditContent}
+                  value={recurrence}
+                  onChange={(e) => setRecurrence(e.target.value as RecurrenceRule)}
+                  className="mt-1 block w-full rounded-lg border border-stone-300 px-3 py-2 text-sm text-stone-900 disabled:bg-stone-100"
+                >
+                  <option value="none">Does not repeat</option>
+                  <option value="daily">Daily</option>
+                  <option value="weekly">Weekly</option>
+                  <option value="monthly">Monthly</option>
+                  <option value="yearly">Yearly</option>
+                </select>
+              </div>
+
               {error && (
                 <p role="alert" className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">
                   {error}
@@ -805,7 +840,11 @@ export function CalendarView({ currentMember, onBack, initialDate }: CalendarVie
                 {editingEvent && canChangeVisibilityAndDelete ? (
                   confirmingDelete ? (
                     <div className="flex items-center gap-2">
-                      <span className="text-xs text-red-700">Delete this event?</span>
+                      <span className="text-xs text-red-700">
+                        {editingEvent.recurrence && editingEvent.recurrence !== "none"
+                          ? "Delete entire series?"
+                          : "Delete this event?"}
+                      </span>
                       <button
                         type="button"
                         disabled={deleting}
