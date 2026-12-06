@@ -85,13 +85,11 @@ func NewHandler(pool *pgxpool.Pool, authHandler *auth.Handler) *Handler {
 }
 
 type eventInput struct {
-	Title       string     `json:"title"`
-	Description string     `json:"description"`
-	StartAt       time.Time      `json:"start_at"`
-	EndAt         time.Time      `json:"end_at"`
-	SeriesStartAt *time.Time     `json:"series_start_at,omitempty"`
-	SeriesEndAt   *time.Time     `json:"series_end_at,omitempty"`
-	AllDay        bool           `json:"all_day"`
+	Title       string         `json:"title"`
+	Description string         `json:"description"`
+	StartAt     time.Time      `json:"start_at"`
+	EndAt       time.Time      `json:"end_at"`
+	AllDay      bool           `json:"all_day"`
 	Timezone    string         `json:"timezone"`
 	Visibility  Visibility     `json:"visibility"`
 	Recurrence  RecurrenceRule `json:"recurrence"`
@@ -414,13 +412,10 @@ func expandRecurringEvent(ev Event, rangeStart, rangeEnd time.Time) []Event {
 	seriesEnd := ev.EndAt
 
 	step := 0
-	if ev.Recurrence == RecurrenceDaily && rangeStart.After(ev.EndAt) {
-		if days := int(rangeStart.Sub(ev.EndAt)/(24*time.Hour)) - 2; days > 0 {
-			step = days
-		}
-	} else if ev.Recurrence == RecurrenceWeekly && rangeStart.After(ev.EndAt) {
-		if weeks := int(rangeStart.Sub(ev.EndAt)/(7*24*time.Hour)) - 2; weeks > 0 {
-			step = weeks
+	if period := recurrencePeriodDuration(ev.Recurrence); period > 0 && rangeStart.After(ev.EndAt) {
+		bufferSteps := int(duration/period) + 2
+		if skipped := int(rangeStart.Sub(ev.EndAt)/period) - bufferSteps; skipped > 0 {
+			step = skipped
 		}
 	}
 
@@ -444,6 +439,17 @@ func expandRecurringEvent(ev Event, rangeStart, rangeEnd time.Time) []Event {
 	return out
 }
 
+func recurrencePeriodDuration(rule RecurrenceRule) time.Duration {
+	switch rule {
+	case RecurrenceDaily:
+		return 24 * time.Hour
+	case RecurrenceWeekly:
+		return 7 * 24 * time.Hour
+	default:
+		return 0
+	}
+}
+
 func stepOccurrenceStart(base time.Time, rule RecurrenceRule, step int) time.Time {
 	switch rule {
 	case RecurrenceDaily:
@@ -451,10 +457,22 @@ func stepOccurrenceStart(base time.Time, rule RecurrenceRule, step int) time.Tim
 	case RecurrenceWeekly:
 		return base.AddDate(0, 0, step*7)
 	case RecurrenceMonthly:
-		return base.AddDate(0, step, 0)
+		return addMonthsClamped(base, step)
 	case RecurrenceYearly:
-		return base.AddDate(step, 0, 0)
+		return addMonthsClamped(base, step*12)
 	default:
 		return base
 	}
+}
+
+func addMonthsClamped(base time.Time, months int) time.Time {
+	year, month, day := base.Date()
+	totalMonths := year*12 + int(month-1) + months
+	targetYear := totalMonths / 12
+	targetMonth := time.Month(totalMonths%12 + 1)
+	lastDay := time.Date(targetYear, targetMonth+1, 0, 0, 0, 0, 0, base.Location()).Day()
+	if day > lastDay {
+		day = lastDay
+	}
+	return time.Date(targetYear, targetMonth, day, base.Hour(), base.Minute(), base.Second(), base.Nanosecond(), base.Location())
 }

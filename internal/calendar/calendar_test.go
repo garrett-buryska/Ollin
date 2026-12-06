@@ -680,6 +680,46 @@ func TestCalendarRecurrenceExpansionAndDSTBoundaries(t *testing.T) {
 	if annivCount != 1 {
 		t.Fatalf("expected 1 Anniversary occurrence, got %d", annivCount)
 	}
+
+	// 5. Month-end clamping: Jan 31 monthly event clamps to Feb 28 in non-leap year 2026.
+	monthEndRec := postJSON(t, handler, "/api/events", map[string]any{
+		"title":      "Month End",
+		"start_at":   "2026-01-31T10:00:00Z",
+		"end_at":     "2026-01-31T11:00:00Z",
+		"timezone":   "UTC",
+		"recurrence": "monthly",
+	}, cookie)
+	if monthEndRec.Code != http.StatusCreated {
+		t.Fatalf("create month-end event: %d %s", monthEndRec.Code, monthEndRec.Body.String())
+	}
+	febReq := httptest.NewRequest(http.MethodGet, "/api/events?start=2026-02-01T00:00:00Z&end=2026-02-28T23:59:59Z", nil)
+	febReq.AddCookie(cookie)
+	febRec := httptest.NewRecorder()
+	handler.ServeHTTP(febRec, febReq)
+	if febRec.Code != http.StatusOK {
+		t.Fatalf("list feb events: %d", febRec.Code)
+	}
+	var febResp struct {
+		Events []struct {
+			Title   string    `json:"title"`
+			StartAt time.Time `json:"start_at"`
+		} `json:"events"`
+	}
+	if err := json.Unmarshal(febRec.Body.Bytes(), &febResp); err != nil {
+		t.Fatalf("decode feb list: %v", err)
+	}
+	foundFeb28 := false
+	for _, ev := range febResp.Events {
+		if ev.Title == "Month End" {
+			if ev.StartAt.UTC().Format(time.RFC3339) != "2026-02-28T10:00:00Z" {
+				t.Fatalf("expected Month End clamped to 2026-02-28T10:00:00Z, got %s", ev.StartAt.UTC().Format(time.RFC3339))
+			}
+			foundFeb28 = true
+		}
+	}
+	if !foundFeb28 {
+		t.Fatalf("expected Month End occurrence in Feb 2026")
+	}
 }
 
 func TestCalendarRecurringSeriesEditAndDelete(t *testing.T) {
