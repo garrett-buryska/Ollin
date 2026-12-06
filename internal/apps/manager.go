@@ -102,10 +102,19 @@ type AttachRawOCIInput struct {
 	Volumes       []string          `json:"volumes,omitempty"`
 }
 
+// SourceType identifies how an App was attached to Ollin Core.
+type SourceType string
+
+const (
+	SourceTypeOCI      SourceType = "oci"
+	SourceTypeManifest SourceType = "manifest"
+	SourceTypeCatalog  SourceType = "catalog"
+)
+
 // AttachManifestInput describes a request to attach an App from an ollin-app.json manifest or Catalog entry.
 type AttachManifestInput struct {
 	ManifestURL string            `json:"manifest_url"`
-	SourceType  string            `json:"source_type,omitempty"`
+	SourceType  SourceType        `json:"source_type,omitempty"`
 	Subdomain   string            `json:"subdomain,omitempty"`
 	Env         map[string]string `json:"env,omitempty"`
 }
@@ -117,7 +126,7 @@ type attachSpec struct {
 	Description   string
 	Version       string
 	Image         string
-	SourceType    string
+	SourceType    SourceType
 	ManifestURL   string
 	ContainerPort int
 	Healthcheck   string
@@ -171,7 +180,7 @@ func (m *Manager) AttachRawOCI(ctx context.Context, actor Actor, in AttachRawOCI
 		Subdomain:     norm.Subdomain,
 		Name:          norm.Name,
 		Image:         norm.Image,
-		SourceType:    "oci",
+		SourceType:    SourceTypeOCI,
 		ContainerPort: norm.ContainerPort,
 		Database:      norm.Database,
 		AuthMode:      norm.AuthMode,
@@ -196,11 +205,11 @@ func (m *Manager) AttachFromManifest(ctx context.Context, actor Actor, in Attach
 		}
 	}
 
-	sourceType := strings.ToLower(strings.TrimSpace(in.SourceType))
+	sourceType := SourceType(strings.ToLower(strings.TrimSpace(string(in.SourceType))))
 	if sourceType == "" {
-		sourceType = "manifest"
+		sourceType = SourceTypeManifest
 	}
-	if sourceType != "manifest" && sourceType != "catalog" {
+	if sourceType != SourceTypeManifest && sourceType != SourceTypeCatalog {
 		return App{}, fmt.Errorf("%w: source_type must be manifest or catalog", errValidation)
 	}
 
@@ -242,13 +251,13 @@ func mergeManifestEnv(schema map[string]ManifestEnvVar, provided map[string]stri
 	return merged, nil
 }
 
-func (m *Manager) attachNormalized(ctx context.Context, actor Actor, specData attachSpec) (App, error) {
+func (m *Manager) attachNormalized(ctx context.Context, actor Actor, in attachSpec) (App, error) {
 	rawToken, tokenHash, err := generateAppToken()
 	if err != nil {
 		return App{}, fmt.Errorf("%w: generate app token: %v", errOrchestration, err)
 	}
 
-	appID, hostPort, err := m.insertPullingApp(ctx, specData, tokenHash)
+	appID, hostPort, err := m.insertPullingApp(ctx, in, tokenHash)
 	if err != nil {
 		return App{}, err
 	}
@@ -258,8 +267,8 @@ func (m *Manager) attachNormalized(ctx context.Context, actor Actor, specData at
 	}
 
 	var prov provisionedDB
-	if specData.Database == "postgres" {
-		prov, err = provisionAppDatabase(ctx, m.pool, m.cfg.DatabaseURL, specData.Subdomain)
+	if in.Database == "postgres" {
+		prov, err = provisionAppDatabase(ctx, m.pool, m.cfg.DatabaseURL, in.Subdomain)
 		if err != nil {
 			rollbackRow()
 			return App{}, fmt.Errorf("%w: provision database: %v", errOrchestration, err)
@@ -273,22 +282,22 @@ func (m *Manager) attachNormalized(ctx context.Context, actor Actor, specData at
 		}
 	}
 
-	if err := m.docker.PullImage(ctx, specData.Image); err != nil {
+	if err := m.docker.PullImage(ctx, in.Image); err != nil {
 		rollbackAll()
 		return App{}, fmt.Errorf("%w: pull image: %v", errOrchestration, err)
 	}
 
-	containerEnv := buildContainerEnv(specData.Env, prov.DatabaseURL, m.cfg.CoreURL(), rawToken)
+	containerEnv := buildContainerEnv(in.Env, prov.DatabaseURL, m.cfg.CoreURL(), rawToken)
 
-	spec := ContainerSpec{
-		Name:          "ollin-app-" + specData.Subdomain,
-		Image:         specData.Image,
+	containerSpec := ContainerSpec{
+		Name:          "ollin-app-" + in.Subdomain,
+		Image:         in.Image,
 		HostPort:      hostPort,
-		ContainerPort: specData.ContainerPort,
+		ContainerPort: in.ContainerPort,
 		Env:           formatEnvSlice(containerEnv),
-		Binds:         specData.Volumes,
+		Binds:         in.Volumes,
 	}
-	containerID, err := m.docker.CreateContainer(ctx, spec)
+	containerID, err := m.docker.CreateContainer(ctx, containerSpec)
 	if err != nil {
 		rollbackAll()
 		return App{}, fmt.Errorf("%w: create container: %v", errOrchestration, err)
@@ -300,7 +309,7 @@ func (m *Manager) attachNormalized(ctx context.Context, actor Actor, specData at
 		return App{}, fmt.Errorf("%w: start container: %v", errOrchestration, err)
 	}
 
-	route := m.appRoute(specData.Subdomain, hostPort, specData.AuthMode)
+	route := m.appRoute(in.Subdomain, hostPort, in.AuthMode)
 	if err := m.caddy.UpsertAppRoute(ctx, route); err != nil {
 		_ = m.docker.StopContainer(context.Background(), containerID)
 		_ = m.docker.RemoveContainer(context.Background(), containerID)
@@ -794,7 +803,7 @@ func (m *Manager) insertPullingApp(ctx context.Context, in attachSpec, tokenHash
 		)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
 		RETURNING id::text
-	`, in.Slug, in.Subdomain, in.Name, in.Description, in.Version, in.Image, in.SourceType, in.ManifestURL,
+	`, in.Slug, in.Subdomain, in.Name, in.Description, in.Version, in.Image, string(in.SourceType), in.ManifestURL,
 		hostPort, in.ContainerPort, in.Healthcheck, string(in.AuthMode), envJSON, volJSON, tokenHash, string(StatusPulling)).Scan(&id)
 	if err != nil {
 		var pgErr *pgconn.PgError

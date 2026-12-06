@@ -149,6 +149,10 @@ export function AppsAdmin({ onBack }: AppsAdminProps) {
   async function previewManifestFromUrl(url: string, sourceType: "catalog" | "manifest") {
     setPreviewError(null);
     setError(null);
+    setPreviewManifest(null);
+    setPreviewResolvedUrl("");
+    setManifestSubdomain("");
+    setManifestEnv({});
     setPreviewLoading(true);
     try {
       const res = await fetch("/api/admin/apps/manifest/preview", {

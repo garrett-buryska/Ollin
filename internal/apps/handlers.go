@@ -29,8 +29,8 @@ func (m *Manager) AdminAttachHandler(requireAdmin AuthFunc) http.HandlerFunc {
 		}
 		var in struct {
 			AttachRawOCIInput
-			ManifestURL string `json:"manifest_url"`
-			SourceType  string `json:"source_type"`
+			ManifestURL string          `json:"manifest_url"`
+			SourceType  SourceType      `json:"source_type"`
 		}
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&in); err != nil {
 			writeJSONError(w, http.StatusBadRequest, "invalid JSON body")

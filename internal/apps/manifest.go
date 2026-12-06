@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -34,7 +33,6 @@ type Manifest struct {
 	AuthMode    AuthMode                  `json:"auth_mode,omitempty"`
 	Volumes     []string                  `json:"volumes,omitempty"`
 	Env         map[string]ManifestEnvVar `json:"env,omitempty"`
-	Icon        string                    `json:"icon,omitempty"`
 }
 
 // ResolveAndFetchManifest resolves a direct ollin-app.json URL or GitHub repository URL,
@@ -48,7 +46,7 @@ func (m *Manager) ResolveAndFetchManifest(ctx context.Context, rawURL string) (M
 	var lastStatus int
 	var lastErr error
 	for _, candidate := range candidates {
-		body, status, fetchErr := m.fetchManifestBytes(ctx, candidate)
+		body, status, fetchErr := m.fetchURLBytes(ctx, candidate, 1<<20)
 		if fetchErr != nil {
 			lastErr = fetchErr
 			lastStatus = status
@@ -122,27 +120,6 @@ func (m *Manager) candidateManifestURLs(rawURL string) ([]string, error) {
 	}, nil
 }
 
-func (m *Manager) fetchManifestBytes(ctx context.Context, targetURL string) ([]byte, int, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
-	if err != nil {
-		return nil, 0, fmt.Errorf("build manifest request: %w", err)
-	}
-	resp, err := m.httpClient().Do(req)
-	if err != nil {
-		return nil, 0, fmt.Errorf("fetch manifest: %w", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	if resp.StatusCode >= 400 {
-		return nil, resp.StatusCode, fmt.Errorf("fetch manifest: status %d", resp.StatusCode)
-	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if err != nil {
-		return nil, resp.StatusCode, fmt.Errorf("read manifest: %w", err)
-	}
-	return data, resp.StatusCode, nil
-}
-
 // ValidateManifest validates and normalizes an App Manifest's fields.
 func ValidateManifest(in Manifest) (Manifest, error) {
 	slug, err := validateSubdomainSlug(in.Slug, "slug")
@@ -211,6 +188,5 @@ func ValidateManifest(in Manifest) (Manifest, error) {
 		AuthMode:    authMode,
 		Volumes:     volumes,
 		Env:         env,
-		Icon:        strings.TrimSpace(in.Icon),
 	}, nil
 }

@@ -24,7 +24,6 @@ type CatalogEntry struct {
 	Image       string `json:"image,omitempty"`
 	ManifestURL string `json:"manifest_url"`
 	Category    string `json:"category,omitempty"`
-	Icon        string `json:"icon,omitempty"`
 }
 
 // CatalogIndex wraps the entries array in catalog.json.
@@ -55,20 +54,8 @@ func (m *Manager) LoadCatalog(ctx context.Context) ([]CatalogEntry, error) {
 
 func (m *Manager) readCatalogSource(ctx context.Context, src string) ([]byte, error) {
 	if strings.HasPrefix(src, "http://") || strings.HasPrefix(src, "https://") {
-		client := m.httpClient()
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, src, nil)
-		if err != nil {
-			return nil, fmt.Errorf("build catalog request: %w", err)
-		}
-		resp, err := client.Do(req)
-		if err != nil {
-			return nil, fmt.Errorf("fetch catalog: %w", err)
-		}
-		defer func() { _ = resp.Body.Close() }()
-		if resp.StatusCode >= 400 {
-			return nil, fmt.Errorf("fetch catalog: status %d", resp.StatusCode)
-		}
-		return io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+		data, _, err := m.fetchURLBytes(ctx, src, 2<<20)
+		return data, err
 	}
 
 	data, err := os.ReadFile(src)
@@ -76,6 +63,27 @@ func (m *Manager) readCatalogSource(ctx context.Context, src string) ([]byte, er
 		return nil, fmt.Errorf("read catalog file: %w", err)
 	}
 	return data, nil
+}
+
+func (m *Manager) fetchURLBytes(ctx context.Context, targetURL string, maxBytes int64) ([]byte, int, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
+	if err != nil {
+		return nil, 0, fmt.Errorf("build request: %w", err)
+	}
+	resp, err := m.httpClient().Do(req)
+	if err != nil {
+		return nil, 0, fmt.Errorf("fetch %s: %w", targetURL, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	if resp.StatusCode >= 400 {
+		return nil, resp.StatusCode, fmt.Errorf("fetch %s: status %d", targetURL, resp.StatusCode)
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes))
+	if err != nil {
+		return nil, resp.StatusCode, fmt.Errorf("read %s: %w", targetURL, err)
+	}
+	return data, resp.StatusCode, nil
 }
 
 func (m *Manager) httpClient() *http.Client {
