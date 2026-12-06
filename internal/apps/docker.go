@@ -31,6 +31,7 @@ type DockerClient interface {
 	StartContainer(ctx context.Context, containerID string) error
 	StopContainer(ctx context.Context, containerID string) error
 	RemoveContainer(ctx context.Context, containerID string) error
+	RemoveVolume(ctx context.Context, volumeName string) error
 }
 
 // HTTPDockerClient talks to the Docker Engine API over a Unix socket or HTTP endpoint.
@@ -184,6 +185,24 @@ func (c *HTTPDockerClient) RemoveContainer(ctx context.Context, containerID stri
 		return nil
 	}
 	return fmt.Errorf("docker remove container: status %d: %s", resp.StatusCode, readErrorBody(resp.Body))
+}
+
+// RemoveVolume force-removes a named Docker volume, ignoring 404.
+func (c *HTTPDockerClient) RemoveVolume(ctx context.Context, volumeName string) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, c.baseURL+"/volumes/"+url.PathEscape(volumeName)+"?force=true", nil)
+	if err != nil {
+		return err
+	}
+	resp, err := c.client.Do(req)
+	if err != nil {
+		return fmt.Errorf("docker remove volume: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	if resp.StatusCode == http.StatusNotFound || resp.StatusCode < 400 {
+		return nil
+	}
+	return fmt.Errorf("docker remove volume: status %d: %s", resp.StatusCode, readErrorBody(resp.Body))
 }
 
 func (c *HTTPDockerClient) postAction(ctx context.Context, path, action string) error {

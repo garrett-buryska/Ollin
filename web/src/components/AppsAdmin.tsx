@@ -11,6 +11,8 @@ export type AttachedApp = {
   source_type: string;
   host_port: number;
   container_port: number;
+  database_name?: string;
+  database_user?: string;
   auth_mode: string;
   status: string;
   url: string;
@@ -29,8 +31,12 @@ export function AppsAdmin({ onBack }: AppsAdminProps) {
   const [containerPort, setContainerPort] = useState("80");
   const [envText, setEnvText] = useState("");
   const [volumesText, setVolumesText] = useState("");
+  const [provisionPostgres, setProvisionPostgres] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [detachingAppId, setDetachingAppId] = useState<string | null>(null);
+  const [deleteDataOnDetach, setDeleteDataOnDetach] = useState(false);
+  const [detaching, setDetaching] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -83,6 +89,7 @@ export function AppsAdmin({ onBack }: AppsAdminProps) {
           subdomain: subdomain.trim(),
           image: image.trim(),
           container_port: parsedPort,
+          ...(provisionPostgres ? { database: "postgres" } : {}),
           env,
           volumes,
         }),
@@ -99,10 +106,36 @@ export function AppsAdmin({ onBack }: AppsAdminProps) {
       setContainerPort("80");
       setEnvText("");
       setVolumesText("");
+      setProvisionPostgres(false);
     } catch {
       setError("Unable to reach server");
     } finally {
       setSubmitting(false);
+    }
+  }
+
+  async function handleDetach(appId: string) {
+    setError(null);
+    setDetaching(true);
+    try {
+      const res = await fetch(`/api/admin/apps/${encodeURIComponent(appId)}`, {
+        method: "DELETE",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ delete_data: deleteDataOnDetach }),
+      });
+      const body = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok) {
+        setError(body.error ?? "Failed to detach App");
+        return;
+      }
+      setApps((prev) => prev.filter((item) => item.id !== appId));
+      setDetachingAppId(null);
+      setDeleteDataOnDetach(false);
+    } catch {
+      setError("Unable to reach server");
+    } finally {
+      setDetaching(false);
     }
   }
 
@@ -215,6 +248,18 @@ export function AppsAdmin({ onBack }: AppsAdminProps) {
             />
           </div>
 
+          <div className="sm:col-span-2">
+            <label className="inline-flex items-center gap-2 text-sm font-medium text-stone-700">
+              <input
+                type="checkbox"
+                checked={provisionPostgres}
+                onChange={(e) => setProvisionPostgres(e.target.checked)}
+                className="h-4 w-4 rounded border-stone-300 text-stone-900 focus:ring-stone-900"
+              />
+              Provision isolated PostgreSQL database
+            </label>
+          </div>
+
           {error && (
             <div className="sm:col-span-2">
               <p role="alert" className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">
@@ -254,16 +299,62 @@ export function AppsAdmin({ onBack }: AppsAdminProps) {
                   </div>
                   <p className="mt-0.5 text-xs text-stone-500">
                     {app.image} · {app.subdomain} (127.0.0.1:{app.host_port} → {app.container_port}) · {app.auth_mode}
+                    {app.database_name ? ` · db: ${app.database_name}` : ""}
                   </p>
                 </div>
-                <a
-                  href={app.url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="rounded-lg border border-stone-300 px-3 py-1.5 text-sm font-medium text-stone-700 hover:bg-stone-100"
-                >
-                  Open
-                </a>
+                <div className="flex items-center gap-2">
+                  <a
+                    href={app.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="rounded-lg border border-stone-300 px-3 py-1.5 text-sm font-medium text-stone-700 hover:bg-stone-100"
+                  >
+                    Open
+                  </a>
+                  {detachingAppId === app.id ? (
+                    <div className="flex flex-wrap items-center gap-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2">
+                      <label className="inline-flex items-center gap-1.5 text-xs font-medium text-red-900">
+                        <input
+                          type="checkbox"
+                          checked={deleteDataOnDetach}
+                          onChange={(e) => setDeleteDataOnDetach(e.target.checked)}
+                          className="h-3.5 w-3.5 rounded border-red-300 text-red-700 focus:ring-red-700"
+                        />
+                        Also delete all app data
+                      </label>
+                      <button
+                        type="button"
+                        disabled={detaching}
+                        onClick={() => handleDetach(app.id)}
+                        className="rounded-md bg-red-700 px-2.5 py-1 text-xs font-medium text-white hover:bg-red-800 disabled:opacity-50"
+                      >
+                        {detaching ? "Detaching…" : "Confirm Detach"}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={detaching}
+                        onClick={() => {
+                          setDetachingAppId(null);
+                          setDeleteDataOnDetach(false);
+                        }}
+                        className="rounded-md border border-stone-300 bg-white px-2.5 py-1 text-xs font-medium text-stone-700 hover:bg-stone-100"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDetachingAppId(app.id);
+                        setDeleteDataOnDetach(false);
+                      }}
+                      className="rounded-lg border border-red-300 px-3 py-1.5 text-sm font-medium text-red-700 hover:bg-red-50"
+                    >
+                      Detach
+                    </button>
+                  )}
+                </div>
               </li>
             ))}
           </ul>

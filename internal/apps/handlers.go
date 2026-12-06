@@ -3,6 +3,7 @@ package apps
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 )
 
@@ -50,6 +51,48 @@ func (m *Manager) AdminAttachHandler(requireAdmin AuthFunc) http.HandlerFunc {
 // AdminListHandler handles GET /api/admin/apps.
 func (m *Manager) AdminListHandler(requireAdmin AuthFunc) http.HandlerFunc {
 	return m.listHandler(requireAdmin, false)
+}
+
+// AdminDetachHandler handles DELETE /api/admin/apps/{id}.
+func (m *Manager) AdminDetachHandler(requireAdmin AuthFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		actor, ok := requireAdmin(w, r)
+		if !ok {
+			return
+		}
+		appID := r.PathValue("id")
+		if appID == "" {
+			writeJSONError(w, http.StatusBadRequest, "app id is required")
+			return
+		}
+
+		deleteData := r.URL.Query().Get("delete_data") == "true"
+		if !deleteData && r.Body != nil {
+			var body struct {
+				DeleteData bool `json:"delete_data"`
+			}
+			err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&body)
+			if err != nil && !errors.Is(err, io.EOF) {
+				writeJSONError(w, http.StatusBadRequest, "invalid JSON body")
+				return
+			}
+			deleteData = body.DeleteData
+		}
+
+		err := m.Detach(r.Context(), actor, appID, deleteData)
+		if err != nil {
+			switch {
+			case errors.Is(err, errNotFound):
+				writeJSONError(w, http.StatusNotFound, err.Error())
+			case errors.Is(err, errOrchestration):
+				writeJSONError(w, http.StatusBadGateway, err.Error())
+			default:
+				writeJSONError(w, http.StatusInternalServerError, "failed to detach app")
+			}
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"detached": true})
+	}
 }
 
 // LauncherListHandler handles GET /api/apps for authenticated Members.

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -24,6 +25,7 @@ type fakeDockerClient struct {
 	startedIDs     []string
 	stoppedIDs     []string
 	removedIDs     []string
+	removedVolumes []string
 	pullErr        error
 	createErr      error
 	startErr       error
@@ -56,6 +58,11 @@ func (f *fakeDockerClient) StopContainer(_ context.Context, containerID string) 
 
 func (f *fakeDockerClient) RemoveContainer(_ context.Context, containerID string) error {
 	f.removedIDs = append(f.removedIDs, containerID)
+	return nil
+}
+
+func (f *fakeDockerClient) RemoveVolume(_ context.Context, volumeName string) error {
+	f.removedVolumes = append(f.removedVolumes, volumeName)
 	return nil
 }
 
@@ -324,6 +331,266 @@ func TestReconcileAppRoutesOnStartup(t *testing.T) {
 	}
 	if len(caddy.upserted) != 1 || caddy.upserted[0].Host != "notes.example.com" || caddy.upserted[0].Upstream != "127.0.0.1:8081" {
 		t.Fatalf("reconciled routes = %+v", caddy.upserted)
+	}
+}
+
+func TestAttachAppPostgresProvisioningAndIsolation(t *testing.T) {
+	docker := &fakeDockerClient{}
+	caddy := &fakeCaddyClient{}
+	handler, pool, _ := setupTestAppsServer(t, docker, caddy)
+	_, _, adminCookie := enrollAdminTOTP(t, handler)
+
+	ctx := context.Background()
+	cleanupAppDB := func(name string) {
+		_, _ = pool.Exec(ctx, `SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()`, name)
+		_, _ = pool.Exec(ctx, `DROP DATABASE IF EXISTS "`+name+`"`)
+		_, _ = pool.Exec(ctx, `DROP ROLE IF EXISTS "`+name+`"`)
+	}
+	cleanupAppDB("ollin_app_notes")
+	cleanupAppDB("ollin_app_calendar")
+	t.Cleanup(func() {
+		cleanupAppDB("ollin_app_notes")
+		cleanupAppDB("ollin_app_calendar")
+	})
+
+	attachWithDB := func(subdomain string) apps.App {
+		body, _ := json.Marshal(map[string]any{
+			"name":           subdomain,
+			"subdomain":      subdomain,
+			"image":          "ollin/" + subdomain + ":latest",
+			"container_port": 3000,
+			"database":       "postgres",
+		})
+		req := httptest.NewRequest(http.MethodPost, "/api/admin/apps", bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.AddCookie(adminCookie)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("attach %s status = %d, body = %s", subdomain, rec.Code, rec.Body.String())
+		}
+		var resp struct {
+			App apps.App `json:"app"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("decode attach %s: %v", subdomain, err)
+		}
+		return resp.App
+	}
+
+	notesApp := attachWithDB("notes")
+	if notesApp.DatabaseName != "ollin_app_notes" || notesApp.DatabaseUser != "ollin_app_notes" {
+		t.Fatalf("unexpected db metadata: %+v", notesApp)
+	}
+	if _, leaked := notesApp.EnvConfig["DATABASE_URL"]; leaked {
+		t.Fatalf("DATABASE_URL must not be persisted in env_config")
+	}
+
+	_ = attachWithDB("calendar")
+
+	findEnv := func(spec apps.ContainerSpec, key string) string {
+		prefix := key + "="
+		for _, kv := range spec.Env {
+			if strings.HasPrefix(kv, prefix) {
+				return strings.TrimPrefix(kv, prefix)
+			}
+		}
+		return ""
+	}
+
+	notesDBURL := findEnv(docker.createdSpecs[0], "DATABASE_URL")
+	if notesDBURL == "" || !strings.Contains(notesDBURL, "/ollin_app_notes") {
+		t.Fatalf("expected DATABASE_URL for notes, got %q", notesDBURL)
+	}
+
+	// Verify notes role can connect to its own DB and create a table.
+	notesPool, err := pgxpool.New(ctx, notesDBURL)
+	if err != nil {
+		t.Fatalf("connect notes db: %v", err)
+	}
+	defer notesPool.Close()
+	if _, err := notesPool.Exec(ctx, `CREATE TABLE IF NOT EXISTS test_items (id INT PRIMARY KEY)`); err != nil {
+		t.Fatalf("notes role should be able to create tables in its own DB: %v", err)
+	}
+
+	// Verify notes role cannot access Ollin Core tables (members).
+	coreURLForNotes := strings.Replace(notesDBURL, "/ollin_app_notes", "/ollin_test", 1)
+	if corePool, err := pgxpool.New(ctx, coreURLForNotes); err == nil {
+		defer corePool.Close()
+		var count int
+		if err := corePool.QueryRow(ctx, `SELECT count(*) FROM members`).Scan(&count); err == nil {
+			t.Fatalf("notes role must not be able to query Ollin Core members table")
+		}
+	}
+
+	// Verify notes role cannot access calendar app's database.
+	calURLForNotes := strings.Replace(notesDBURL, "/ollin_app_notes", "/ollin_app_calendar", 1)
+	if calPool, err := pgxpool.New(ctx, calURLForNotes); err == nil {
+		defer calPool.Close()
+		if err := calPool.Ping(ctx); err == nil {
+			t.Fatalf("notes role must not be able to connect to ollin_app_calendar")
+		}
+	}
+
+	// Verify admin.app.attach audit entry was recorded.
+	auditReq := httptest.NewRequest(http.MethodGet, "/api/audit?action=admin.app.attach", nil)
+	auditReq.AddCookie(adminCookie)
+	auditRec := httptest.NewRecorder()
+	handler.ServeHTTP(auditRec, auditReq)
+	if auditRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/audit status = %d", auditRec.Code)
+	}
+	if !strings.Contains(auditRec.Body.String(), "admin.app.attach") || !strings.Contains(auditRec.Body.String(), "notes") {
+		t.Fatalf("expected admin.app.attach audit entry in %s", auditRec.Body.String())
+	}
+}
+
+func TestDetachAppPreservesDataByDefaultAndDeletesWhenRequested(t *testing.T) {
+	docker := &fakeDockerClient{}
+	caddy := &fakeCaddyClient{}
+	handler, pool, _ := setupTestAppsServer(t, docker, caddy)
+	_, _, adminCookie := enrollAdminTOTP(t, handler)
+	memberCookie := createAndLoginMember(t, handler, pool, adminCookie, "bob", "member-pass-1234")
+
+	ctx := context.Background()
+	cleanupAppDB := func(name string) {
+		_, _ = pool.Exec(ctx, `SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()`, name)
+		_, _ = pool.Exec(ctx, `DROP DATABASE IF EXISTS "`+name+`"`)
+		_, _ = pool.Exec(ctx, `DROP ROLE IF EXISTS "`+name+`"`)
+	}
+	cleanupAppDB("ollin_app_notes")
+	t.Cleanup(func() { cleanupAppDB("ollin_app_notes") })
+
+	attachNotes := func() apps.App {
+		body, _ := json.Marshal(map[string]any{
+			"name":           "Notes",
+			"subdomain":      "notes",
+			"image":          "ollin/notes:latest",
+			"container_port": 3000,
+			"database":       "postgres",
+			"volumes":        []string{"notes_data:/data", "/tmp/notes-cache:/cache"},
+		})
+		req := httptest.NewRequest(http.MethodPost, "/api/admin/apps", bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.AddCookie(adminCookie)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("attach status = %d, body = %s", rec.Code, rec.Body.String())
+		}
+		var resp struct {
+			App apps.App `json:"app"`
+		}
+		_ = json.Unmarshal(rec.Body.Bytes(), &resp)
+		return resp.App
+	}
+
+	app1 := attachNotes()
+
+	// Write a row into the app's DB to prove preservation across default detach + re-attach.
+	var notesDBURL string
+	for _, kv := range docker.createdSpecs[0].Env {
+		if strings.HasPrefix(kv, "DATABASE_URL=") {
+			notesDBURL = strings.TrimPrefix(kv, "DATABASE_URL=")
+		}
+	}
+	notesPool, err := pgxpool.New(ctx, notesDBURL)
+	if err != nil {
+		t.Fatalf("connect notes db: %v", err)
+	}
+	if _, err := notesPool.Exec(ctx, `CREATE TABLE notes_test (val TEXT); INSERT INTO notes_test (val) VALUES ('keep-me');`); err != nil {
+		notesPool.Close()
+		t.Fatalf("seed notes db: %v", err)
+	}
+	notesPool.Close()
+
+	// Non-admin cannot detach.
+	forbidReq := httptest.NewRequest(http.MethodDelete, "/api/admin/apps/"+app1.ID, nil)
+	forbidReq.AddCookie(memberCookie)
+	forbidRec := httptest.NewRecorder()
+	handler.ServeHTTP(forbidRec, forbidReq)
+	if forbidRec.Code != http.StatusForbidden {
+		t.Fatalf("member DELETE status = %d, want 403", forbidRec.Code)
+	}
+
+	// Default detach: removes container & Caddy route, preserves DB and volumes.
+	detachReq := httptest.NewRequest(http.MethodDelete, "/api/admin/apps/"+app1.ID, nil)
+	detachReq.AddCookie(adminCookie)
+	detachRec := httptest.NewRecorder()
+	handler.ServeHTTP(detachRec, detachReq)
+	if detachRec.Code != http.StatusOK {
+		t.Fatalf("default detach status = %d, body = %s", detachRec.Code, detachRec.Body.String())
+	}
+
+	if len(caddy.removed) != 1 || caddy.removed[0] != "ollin_app_notes" {
+		t.Fatalf("caddy removed = %v, want [ollin_app_notes]", caddy.removed)
+	}
+	if len(docker.stoppedIDs) != 1 || len(docker.removedIDs) != 1 {
+		t.Fatalf("expected stop+remove container, got stopped=%v removed=%v", docker.stoppedIDs, docker.removedIDs)
+	}
+	if len(docker.removedVolumes) != 0 {
+		t.Fatalf("expected volumes preserved on default detach, got removedVolumes=%v", docker.removedVolumes)
+	}
+
+	var dbExists bool
+	_ = pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM pg_database WHERE datname = 'ollin_app_notes')`).Scan(&dbExists)
+	if !dbExists {
+		t.Fatalf("expected ollin_app_notes database to be preserved on default detach")
+	}
+
+	// Re-attach and verify preserved data is still intact.
+	app2 := attachNotes()
+	var notesDBURL2 string
+	for _, kv := range docker.createdSpecs[1].Env {
+		if strings.HasPrefix(kv, "DATABASE_URL=") {
+			notesDBURL2 = strings.TrimPrefix(kv, "DATABASE_URL=")
+		}
+	}
+	notesPool2, err := pgxpool.New(ctx, notesDBURL2)
+	if err != nil {
+		t.Fatalf("reconnect notes db: %v", err)
+	}
+	var preservedVal string
+	err = notesPool2.QueryRow(ctx, `SELECT val FROM notes_test`).Scan(&preservedVal)
+	notesPool2.Close()
+	if err != nil || preservedVal != "keep-me" {
+		t.Fatalf("expected preserved row 'keep-me', got %q (err=%v)", preservedVal, err)
+	}
+
+	// Detach with delete_data: true drops DB, role, and named persistent volumes.
+	deleteBody, _ := json.Marshal(map[string]bool{"delete_data": true})
+	purgeReq := httptest.NewRequest(http.MethodDelete, "/api/admin/apps/"+app2.ID, bytes.NewReader(deleteBody))
+	purgeReq.Header.Set("Content-Type", "application/json")
+	purgeReq.AddCookie(adminCookie)
+	purgeRec := httptest.NewRecorder()
+	handler.ServeHTTP(purgeRec, purgeReq)
+	if purgeRec.Code != http.StatusOK {
+		t.Fatalf("purge detach status = %d, body = %s", purgeRec.Code, purgeRec.Body.String())
+	}
+
+	if len(docker.removedVolumes) != 1 || docker.removedVolumes[0] != "notes_data" {
+		t.Fatalf("removedVolumes = %v, want [notes_data]", docker.removedVolumes)
+	}
+	_ = pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM pg_database WHERE datname = 'ollin_app_notes')`).Scan(&dbExists)
+	if dbExists {
+		t.Fatalf("expected ollin_app_notes database to be dropped when delete_data=true")
+	}
+	var roleExists bool
+	_ = pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM pg_roles WHERE rolname = 'ollin_app_notes')`).Scan(&roleExists)
+	if roleExists {
+		t.Fatalf("expected ollin_app_notes role to be dropped when delete_data=true")
+	}
+
+	// Verify admin.app.detach audit entries were recorded.
+	auditReq := httptest.NewRequest(http.MethodGet, "/api/audit?action=admin.app.detach", nil)
+	auditReq.AddCookie(adminCookie)
+	auditRec := httptest.NewRecorder()
+	handler.ServeHTTP(auditRec, auditReq)
+	if auditRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/audit status = %d", auditRec.Code)
+	}
+	if !strings.Contains(auditRec.Body.String(), "admin.app.detach") {
+		t.Fatalf("expected admin.app.detach audit entry in %s", auditRec.Body.String())
 	}
 }
 

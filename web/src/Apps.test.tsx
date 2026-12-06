@@ -162,4 +162,89 @@ describe("Apps Admin & Member Launcher", () => {
     expect(link).toHaveAttribute("href", "https://notes.example.com");
     expect(screen.queryByRole("button", { name: /^apps$/i })).not.toBeInTheDocument();
   });
+
+  it("allows an Admin to attach with Postgres and detach with or without deleting app data", async () => {
+    const notesApp = {
+      id: "app-notes",
+      slug: "notes",
+      subdomain: "notes",
+      name: "Notes",
+      image: "ollin/notes:latest",
+      source_type: "oci",
+      host_port: 8081,
+      container_port: 3000,
+      database_name: "ollin_app_notes",
+      auth_mode: "proxy_only",
+      status: "running",
+      url: "https://notes.example.com",
+    };
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url === "/api/auth/me") {
+        return new Response(
+          JSON.stringify({
+            member: { id: "m-1", username: "admin", role: "admin" },
+            status: "authenticated",
+          }),
+          { status: 200 },
+        );
+      }
+      if (url === "/api/apps") {
+        return new Response(JSON.stringify({ apps: [] }), { status: 200 });
+      }
+      if (url === "/api/admin/apps" && (!init?.method || init.method === "GET")) {
+        return new Response(JSON.stringify({ apps: [] }), { status: 200 });
+      }
+      if (url === "/api/admin/apps" && init?.method === "POST") {
+        return new Response(JSON.stringify({ app: notesApp }), { status: 201 });
+      }
+      if (url === "/api/admin/apps/app-notes" && init?.method === "DELETE") {
+        return new Response(JSON.stringify({ detached: true }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ error: "not found" }), { status: 404 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.click(await screen.findByRole("button", { name: /^apps$/i }));
+    await user.type(await screen.findByLabelText(/app name/i), "Notes");
+    await user.type(screen.getByLabelText(/subdomain/i), "notes");
+    await user.type(screen.getByLabelText(/oci image/i), "ollin/notes:latest");
+    await user.clear(screen.getByLabelText(/container port/i));
+    await user.type(screen.getByLabelText(/container port/i), "3000");
+    await user.click(screen.getByLabelText(/provision isolated postgresql database/i));
+    await user.click(screen.getByRole("button", { name: /attach app/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText("Notes")).toBeInTheDocument();
+    });
+    expect(screen.getByText(/ollin_app_notes/i)).toBeInTheDocument();
+
+    const postCall = fetchMock.mock.calls.find(
+      ([url, init]) => url === "/api/admin/apps" && init?.method === "POST",
+    );
+    expect(JSON.parse(String(postCall?.[1]?.body))).toMatchObject({
+      subdomain: "notes",
+      database: "postgres",
+    });
+
+    await user.click(screen.getByRole("button", { name: /^detach$/i }));
+    const deleteDataCheckbox = screen.getByLabelText(/also delete all app data/i);
+    expect(deleteDataCheckbox).not.toBeChecked();
+    await user.click(deleteDataCheckbox);
+    await user.click(screen.getByRole("button", { name: /confirm detach/i }));
+
+    await waitFor(() => {
+      expect(screen.queryByText("Notes")).not.toBeInTheDocument();
+    });
+
+    const deleteCall = fetchMock.mock.calls.find(
+      ([url, init]) => url === "/api/admin/apps/app-notes" && init?.method === "DELETE",
+    );
+    expect(deleteCall).toBeDefined();
+    expect(JSON.parse(String(deleteCall?.[1]?.body))).toEqual({ delete_data: true });
+  });
 });

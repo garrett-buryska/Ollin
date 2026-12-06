@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"regexp"
 	"sort"
 	"strings"
@@ -41,7 +42,7 @@ const (
 
 const appColumns = `id::text, slug, subdomain, name, description, version, image, source_type,
 	manifest_url, container_id, host_port, container_port, healthcheck,
-	auth_mode, env_config, volumes, status, created_at, updated_at`
+	database_name, database_user, auth_mode, env_config, volumes, status, created_at, updated_at`
 
 var (
 	subdomainPattern = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
@@ -54,6 +55,7 @@ var (
 
 	errValidation    = errors.New("validation error")
 	errConflict      = errors.New("conflict")
+	errNotFound      = errors.New("app not found")
 	errOrchestration = errors.New("orchestration failed")
 )
 
@@ -72,6 +74,8 @@ type App struct {
 	HostPort      int               `json:"host_port"`
 	ContainerPort int               `json:"container_port"`
 	Healthcheck   string            `json:"healthcheck,omitempty"`
+	DatabaseName  string            `json:"database_name,omitempty"`
+	DatabaseUser  string            `json:"database_user,omitempty"`
 	AuthMode      AuthMode          `json:"auth_mode"`
 	EnvConfig     map[string]string `json:"env_config,omitempty"`
 	Volumes       []string          `json:"volumes,omitempty"`
@@ -87,6 +91,7 @@ type AttachRawOCIInput struct {
 	Subdomain     string            `json:"subdomain"`
 	Image         string            `json:"image"`
 	ContainerPort int               `json:"container_port"`
+	Database      string            `json:"database,omitempty"`
 	AuthMode      AuthMode          `json:"auth_mode,omitempty"`
 	Env           map[string]string `json:"env,omitempty"`
 	Volumes       []string          `json:"volumes,omitempty"`
@@ -139,9 +144,33 @@ func (m *Manager) AttachRawOCI(ctx context.Context, actor Actor, in AttachRawOCI
 		_, _ = m.pool.Exec(context.Background(), `DELETE FROM installed_apps WHERE id = $1`, appID)
 	}
 
-	if err := m.docker.PullImage(ctx, norm.Image); err != nil {
+	var prov provisionedDB
+	if norm.Database == "postgres" {
+		prov, err = provisionAppDatabase(ctx, m.pool, m.cfg.DatabaseURL, norm.Subdomain)
+		if err != nil {
+			rollbackRow()
+			return App{}, fmt.Errorf("%w: provision database: %v", errOrchestration, err)
+		}
+	}
+
+	rollbackAll := func() {
 		rollbackRow()
+		if prov.CreatedNew {
+			_ = dropAppDatabase(context.Background(), m.pool, prov.DatabaseName, prov.RoleName)
+		}
+	}
+
+	if err := m.docker.PullImage(ctx, norm.Image); err != nil {
+		rollbackAll()
 		return App{}, fmt.Errorf("%w: pull image: %v", errOrchestration, err)
+	}
+
+	containerEnv := maps.Clone(norm.Env)
+	if prov.DatabaseURL != "" {
+		if containerEnv == nil {
+			containerEnv = make(map[string]string)
+		}
+		containerEnv["DATABASE_URL"] = prov.DatabaseURL
 	}
 
 	spec := ContainerSpec{
@@ -149,18 +178,18 @@ func (m *Manager) AttachRawOCI(ctx context.Context, actor Actor, in AttachRawOCI
 		Image:         norm.Image,
 		HostPort:      hostPort,
 		ContainerPort: norm.ContainerPort,
-		Env:           formatEnvSlice(norm.Env),
+		Env:           formatEnvSlice(containerEnv),
 		Binds:         norm.Volumes,
 	}
 	containerID, err := m.docker.CreateContainer(ctx, spec)
 	if err != nil {
-		rollbackRow()
+		rollbackAll()
 		return App{}, fmt.Errorf("%w: create container: %v", errOrchestration, err)
 	}
 
 	if err := m.docker.StartContainer(ctx, containerID); err != nil {
 		_ = m.docker.RemoveContainer(context.Background(), containerID)
-		rollbackRow()
+		rollbackAll()
 		return App{}, fmt.Errorf("%w: start container: %v", errOrchestration, err)
 	}
 
@@ -172,17 +201,26 @@ func (m *Manager) AttachRawOCI(ctx context.Context, actor Actor, in AttachRawOCI
 	if err := m.caddy.UpsertAppRoute(ctx, route); err != nil {
 		_ = m.docker.StopContainer(context.Background(), containerID)
 		_ = m.docker.RemoveContainer(context.Background(), containerID)
-		rollbackRow()
+		rollbackAll()
 		return App{}, fmt.Errorf("%w: sync caddy route: %v", errOrchestration, err)
 	}
 
-	app, err := m.markRunning(ctx, appID, containerID)
+	app, err := m.markRunning(ctx, appID, containerID, prov.DatabaseName, prov.RoleName)
 	if err != nil {
 		_ = m.caddy.RemoveAppRoute(context.Background(), route.ID)
 		_ = m.docker.StopContainer(context.Background(), containerID)
 		_ = m.docker.RemoveContainer(context.Background(), containerID)
-		rollbackRow()
+		rollbackAll()
 		return App{}, err
+	}
+
+	meta := map[string]any{
+		"image":          app.Image,
+		"host_port":      app.HostPort,
+		"container_port": app.ContainerPort,
+	}
+	if app.DatabaseName != "" {
+		meta["database_name"] = app.DatabaseName
 	}
 
 	_ = m.audit.Record(ctx, audit.Input{
@@ -193,11 +231,7 @@ func (m *Manager) AttachRawOCI(ctx context.Context, actor Actor, in AttachRawOCI
 		TargetType:    "app",
 		TargetID:      app.ID,
 		TargetLabel:   app.Subdomain,
-		Metadata: map[string]any{
-			"image":          app.Image,
-			"host_port":      app.HostPort,
-			"container_port": app.ContainerPort,
-		},
+		Metadata:      meta,
 	})
 
 	return app, nil
@@ -211,6 +245,96 @@ func (m *Manager) ListAdmin(ctx context.Context) ([]App, error) {
 // ListRunning returns all running Apps for the Member App Launcher.
 func (m *Manager) ListRunning(ctx context.Context) ([]App, error) {
 	return m.listApps(ctx, true)
+}
+
+// Detach stops and removes an App's container and Caddy route.
+// By default (deleteData == false), its PostgreSQL database and volumes are preserved.
+// When deleteData is true, its database, role, and declared named volumes are dropped.
+func (m *Manager) Detach(ctx context.Context, actor Actor, appID string, deleteData bool) error {
+	app, err := m.getAppByID(ctx, appID)
+	if err != nil {
+		return err
+	}
+
+	if m.caddy != nil {
+		if err := m.caddy.RemoveAppRoute(ctx, caddyRouteID(app.Subdomain)); err != nil {
+			return fmt.Errorf("%w: remove caddy route: %v", errOrchestration, err)
+		}
+	}
+
+	if m.docker != nil && app.ContainerID != "" {
+		if err := m.docker.StopContainer(ctx, app.ContainerID); err != nil {
+			return fmt.Errorf("%w: stop container: %v", errOrchestration, err)
+		}
+		if err := m.docker.RemoveContainer(ctx, app.ContainerID); err != nil {
+			return fmt.Errorf("%w: remove container: %v", errOrchestration, err)
+		}
+	}
+
+	if _, err := m.pool.Exec(ctx, `DELETE FROM installed_apps WHERE id = $1`, app.ID); err != nil {
+		return err
+	}
+
+	if deleteData {
+		if app.DatabaseName != "" || app.DatabaseUser != "" {
+			if err := dropAppDatabase(ctx, m.pool, app.DatabaseName, app.DatabaseUser); err != nil {
+				return fmt.Errorf("%w: drop database: %v", errOrchestration, err)
+			}
+		}
+		if m.docker != nil {
+			for _, vol := range app.Volumes {
+				if volName := namedVolumeFromBind(vol); volName != "" {
+					if err := m.docker.RemoveVolume(ctx, volName); err != nil {
+						return fmt.Errorf("%w: remove volume %s: %v", errOrchestration, volName, err)
+					}
+				}
+			}
+		}
+	}
+
+	meta := map[string]any{
+		"delete_data": deleteData,
+		"image":       app.Image,
+	}
+	if app.DatabaseName != "" {
+		meta["database_name"] = app.DatabaseName
+	}
+
+	_ = m.audit.Record(ctx, audit.Input{
+		ActorID:       &actor.ID,
+		ActorUsername: actor.Username,
+		Category:      audit.CategorySecurity,
+		Action:        "admin.app.detach",
+		TargetType:    "app",
+		TargetID:      app.ID,
+		TargetLabel:   app.Subdomain,
+		Metadata:      meta,
+	})
+
+	return nil
+}
+
+func (m *Manager) getAppByID(ctx context.Context, appID string) (App, error) {
+	row := m.pool.QueryRow(ctx, `SELECT `+appColumns+` FROM installed_apps WHERE id::text = $1`, strings.TrimSpace(appID))
+	app, err := m.scanApp(row)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return App{}, errNotFound
+		}
+		return App{}, err
+	}
+	return app, nil
+}
+
+func namedVolumeFromBind(bind string) string {
+	src, _, ok := strings.Cut(strings.TrimSpace(bind), ":")
+	if !ok || src == "" {
+		return ""
+	}
+	if strings.HasPrefix(src, "/") || strings.HasPrefix(src, ".") {
+		return ""
+	}
+	return src
 }
 
 // ReconcileRoutes idempotently upserts Caddy routes for all running Apps.
@@ -286,12 +410,12 @@ func (m *Manager) insertPullingApp(ctx context.Context, in AttachRawOCIInput) (s
 	return id, hostPort, nil
 }
 
-func (m *Manager) markRunning(ctx context.Context, appID, containerID string) (App, error) {
+func (m *Manager) markRunning(ctx context.Context, appID, containerID, dbName, dbUser string) (App, error) {
 	row := m.pool.QueryRow(ctx, `
 		UPDATE installed_apps
-		SET container_id = $2, status = $3, updated_at = now()
+		SET container_id = $2, database_name = $3, database_user = $4, status = $5, updated_at = now()
 		WHERE id = $1
-		RETURNING `+appColumns, appID, containerID, string(StatusRunning))
+		RETURNING `+appColumns, appID, containerID, dbName, dbUser, string(StatusRunning))
 	return m.scanApp(row)
 }
 
@@ -325,7 +449,8 @@ func (m *Manager) scanApp(row pgx.Row) (App, error) {
 	if err := row.Scan(
 		&app.ID, &app.Slug, &app.Subdomain, &app.Name, &app.Description, &app.Version,
 		&app.Image, &app.SourceType, &app.ManifestURL, &app.ContainerID, &app.HostPort,
-		&app.ContainerPort, &app.Healthcheck, &app.AuthMode, &envRaw, &volRaw,
+		&app.ContainerPort, &app.Healthcheck, &app.DatabaseName, &app.DatabaseUser,
+		&app.AuthMode, &envRaw, &volRaw,
 		&app.Status, &app.CreatedAt, &app.UpdatedAt,
 	); err != nil {
 		return App{}, err
@@ -393,6 +518,14 @@ func normalizeRawOCIInput(in AttachRawOCIInput) (AttachRawOCIInput, error) {
 		return AttachRawOCIInput{}, errors.New("auth_mode must be proxy_only or headers")
 	}
 
+	dbType := strings.ToLower(strings.TrimSpace(in.Database))
+	if dbType == "none" {
+		dbType = ""
+	}
+	if dbType != "" && dbType != "postgres" {
+		return AttachRawOCIInput{}, errors.New("database must be postgres or empty")
+	}
+
 	env := make(map[string]string, len(in.Env))
 	for k, v := range in.Env {
 		key := strings.TrimSpace(k)
@@ -414,6 +547,7 @@ func normalizeRawOCIInput(in AttachRawOCIInput) (AttachRawOCIInput, error) {
 		Subdomain:     sub,
 		Image:         image,
 		ContainerPort: in.ContainerPort,
+		Database:      dbType,
 		AuthMode:      authMode,
 		Env:           env,
 		Volumes:       volumes,

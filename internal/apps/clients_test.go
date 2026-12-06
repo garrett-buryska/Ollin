@@ -49,6 +49,8 @@ func TestHTTPDockerClientLifecycle(t *testing.T) {
 			w.WriteHeader(http.StatusNoContent)
 		case r.Method == http.MethodDelete && r.URL.Path == "/containers/container-123":
 			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodDelete && r.URL.Path == "/volumes/app_data":
+			w.WriteHeader(http.StatusNoContent)
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
@@ -85,9 +87,12 @@ func TestHTTPDockerClientLifecycle(t *testing.T) {
 	if err := client.RemoveContainer(ctx, id); err != nil {
 		t.Fatalf("RemoveContainer: %v", err)
 	}
+	if err := client.RemoveVolume(ctx, "app_data"); err != nil {
+		t.Fatalf("RemoveVolume: %v", err)
+	}
 
-	if len(requests) != 5 {
-		t.Fatalf("requests = %v, want 5 calls", requests)
+	if len(requests) != 6 {
+		t.Fatalf("requests = %v, want 6 calls", requests)
 	}
 	hostCfg, _ := createPayload["HostConfig"].(map[string]any)
 	portBindings, _ := hostCfg["PortBindings"].(map[string]any)
