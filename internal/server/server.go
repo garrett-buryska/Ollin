@@ -21,7 +21,25 @@ func New(pool *pgxpool.Pool, cfg config.Config) http.Handler {
 	mux.HandleFunc("GET /api/auth/me", authHandler.Me)
 	mux.Handle("/", spaHandler())
 
-	return mux
+	return requireSameOrigin(cfg.Origin, mux)
+}
+
+func requireSameOrigin(allowedOrigin string, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodGet, http.MethodHead, http.MethodOptions:
+			next.ServeHTTP(w, r)
+			return
+		}
+
+		if origin := r.Header.Get("Origin"); origin != "" && allowedOrigin != "" {
+			if !strings.EqualFold(origin, allowedOrigin) {
+				http.Error(w, `{"error":"origin not allowed"}`, http.StatusForbidden)
+				return
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 func spaHandler() http.Handler {

@@ -22,11 +22,19 @@ const (
 	sessionDuration   = 30 * 24 * time.Hour
 )
 
+// Role represents a Member's permission level in the Household.
+type Role string
+
+const (
+	RoleAdmin  Role = "admin"
+	RoleMember Role = "member"
+)
+
 // Member represents an authenticated Household Member.
 type Member struct {
 	ID       string `json:"id"`
 	Username string `json:"username"`
-	Role     string `json:"role"`
+	Role     Role   `json:"role"`
 }
 
 // Handler serves authentication HTTP endpoints.
@@ -87,16 +95,7 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	http.SetCookie(w, &http.Cookie{
-		Name:     SessionCookieName,
-		Value:    rawToken,
-		Path:     "/",
-		Expires:  expiresAt,
-		MaxAge:   int(sessionDuration.Seconds()),
-		HttpOnly: true,
-		SameSite: http.SameSiteLaxMode,
-		Secure:   isSecureRequest(r, h.cfg),
-	})
+	h.setSessionCookie(w, r, rawToken, expiresAt, int(sessionDuration.Seconds()))
 
 	writeJSON(w, http.StatusOK, map[string]any{"member": member})
 }
@@ -136,18 +135,22 @@ func (h *Handler) Logout(w http.ResponseWriter, r *http.Request) {
 		_, _ = h.pool.Exec(r.Context(), `DELETE FROM sessions WHERE token_hash = $1`, hashToken(cookie.Value))
 	}
 
+	h.setSessionCookie(w, r, "", time.Unix(0, 0), -1)
+
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (h *Handler) setSessionCookie(w http.ResponseWriter, r *http.Request, value string, expires time.Time, maxAge int) {
 	http.SetCookie(w, &http.Cookie{
 		Name:     SessionCookieName,
-		Value:    "",
+		Value:    value,
 		Path:     "/",
-		Expires:  time.Unix(0, 0),
-		MaxAge:   -1,
+		Expires:  expires,
+		MaxAge:   maxAge,
 		HttpOnly: true,
 		SameSite: http.SameSiteLaxMode,
 		Secure:   isSecureRequest(r, h.cfg),
 	})
-
-	w.WriteHeader(http.StatusNoContent)
 }
 
 func generateSessionToken() (raw string, hash string, err error) {

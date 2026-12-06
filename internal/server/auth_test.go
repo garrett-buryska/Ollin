@@ -9,11 +9,41 @@ import (
 	"os"
 	"testing"
 
+	"github.com/garrett-buryska/ollin/internal/auth"
 	"github.com/garrett-buryska/ollin/internal/config"
 	"github.com/garrett-buryska/ollin/internal/db"
 	"github.com/garrett-buryska/ollin/internal/server"
+	"github.com/garrett-buryska/ollin/web"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
+
+func postLogin(t *testing.T, handler http.Handler, username, password string, headers ...map[string]string) *httptest.ResponseRecorder {
+	t.Helper()
+	body, _ := json.Marshal(map[string]string{
+		"username": username,
+		"password": password,
+	})
+	req := httptest.NewRequest(http.MethodPost, "/api/auth/login", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	for _, h := range headers {
+		for k, v := range h {
+			req.Header.Set(k, v)
+		}
+	}
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	return rec
+}
+
+func findSessionCookie(t *testing.T, rec *httptest.ResponseRecorder) *http.Cookie {
+	t.Helper()
+	for _, c := range rec.Result().Cookies() {
+		if c.Name == auth.SessionCookieName {
+			return c
+		}
+	}
+	return nil
+}
 
 func setupTestApp(t *testing.T, cfgOverrides ...func(*config.Config)) http.Handler {
 	t.Helper()
@@ -64,28 +94,12 @@ func setupTestApp(t *testing.T, cfgOverrides ...func(*config.Config)) http.Handl
 func TestAdminBootstrapAndLogin(t *testing.T) {
 	handler := setupTestApp(t)
 
-	body, _ := json.Marshal(map[string]string{
-		"username": "admin",
-		"password": "correct-horse-battery-staple",
-	})
-	req := httptest.NewRequest(http.MethodPost, "/api/auth/login", bytes.NewReader(body))
-	req.Header.Set("Content-Type", "application/json")
-	rec := httptest.NewRecorder()
-
-	handler.ServeHTTP(rec, req)
-
+	rec := postLogin(t, handler, "admin", "correct-horse-battery-staple")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200 OK, got %d: %s", rec.Code, rec.Body.String())
 	}
 
-	cookies := rec.Result().Cookies()
-	var sessionCookie *http.Cookie
-	for _, c := range cookies {
-		if c.Name == "ollin_session" {
-			sessionCookie = c
-			break
-		}
-	}
+	sessionCookie := findSessionCookie(t, rec)
 	if sessionCookie == nil {
 		t.Fatalf("expected ollin_session cookie to be set")
 	}
@@ -116,19 +130,14 @@ func TestAdminBootstrapAndLogin(t *testing.T) {
 func TestInvalidCredentialsReturn401(t *testing.T) {
 	handler := setupTestApp(t)
 
-	for _, creds := range []map[string]string{
-		{"username": "admin", "password": "wrong-password"},
-		{"username": "nobody", "password": "correct-horse-battery-staple"},
+	for _, creds := range [][2]string{
+		{"admin", "wrong-password"},
+		{"nobody", "correct-horse-battery-staple"},
 	} {
-		body, _ := json.Marshal(creds)
-		req := httptest.NewRequest(http.MethodPost, "/api/auth/login", bytes.NewReader(body))
-		req.Header.Set("Content-Type", "application/json")
-		rec := httptest.NewRecorder()
-
-		handler.ServeHTTP(rec, req)
+		rec := postLogin(t, handler, creds[0], creds[1])
 
 		if rec.Code != http.StatusUnauthorized {
-			t.Fatalf("expected 401 for %v, got %d", creds["username"], rec.Code)
+			t.Fatalf("expected 401 for %v, got %d", creds[0], rec.Code)
 		}
 		if len(rec.Result().Cookies()) != 0 {
 			t.Errorf("expected no cookies on failed login")
@@ -142,28 +151,29 @@ func TestTrustProxySetsSecureCookie(t *testing.T) {
 		cfg.Origin = "https://ollin.example.com"
 	})
 
-	body, _ := json.Marshal(map[string]string{
-		"username": "admin",
-		"password": "correct-horse-battery-staple",
+	rec := postLogin(t, handler, "admin", "correct-horse-battery-staple", map[string]string{
+		"X-Forwarded-Proto": "https",
 	})
-	req := httptest.NewRequest(http.MethodPost, "/api/auth/login", bytes.NewReader(body))
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-Forwarded-Proto", "https")
-	rec := httptest.NewRecorder()
-
-	handler.ServeHTTP(rec, req)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200 OK, got %d", rec.Code)
 	}
-	var sessionCookie *http.Cookie
-	for _, c := range rec.Result().Cookies() {
-		if c.Name == "ollin_session" {
-			sessionCookie = c
-		}
-	}
+	sessionCookie := findSessionCookie(t, rec)
 	if sessionCookie == nil || !sessionCookie.Secure {
 		t.Fatalf("expected Secure=true cookie behind HTTPS proxy, got %+v", sessionCookie)
+	}
+}
+
+func TestOriginEnforcementRejectsCrossOriginPost(t *testing.T) {
+	handler := setupTestApp(t, func(cfg *config.Config) {
+		cfg.Origin = "https://ollin.example.com"
+	})
+
+	rec := postLogin(t, handler, "admin", "correct-horse-battery-staple", map[string]string{
+		"Origin": "https://evil.example.com",
+	})
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 Forbidden for mismatched Origin, got %d", rec.Code)
 	}
 }
 
@@ -179,18 +189,14 @@ func TestSessionMeAndLogout(t *testing.T) {
 	}
 
 	// 2. Login to obtain session cookie.
-	body, _ := json.Marshal(map[string]string{
-		"username": "admin",
-		"password": "correct-horse-battery-staple",
-	})
-	loginReq := httptest.NewRequest(http.MethodPost, "/api/auth/login", bytes.NewReader(body))
-	loginReq.Header.Set("Content-Type", "application/json")
-	loginRec := httptest.NewRecorder()
-	handler.ServeHTTP(loginRec, loginReq)
+	loginRec := postLogin(t, handler, "admin", "correct-horse-battery-staple")
 	if loginRec.Code != http.StatusOK {
 		t.Fatalf("login failed: %d", loginRec.Code)
 	}
-	cookie := loginRec.Result().Cookies()[0]
+	cookie := findSessionCookie(t, loginRec)
+	if cookie == nil {
+		t.Fatalf("expected session cookie")
+	}
 
 	// 3. Authenticated /api/auth/me returns 200 and Member info.
 	authMeReq := httptest.NewRequest(http.MethodGet, "/api/auth/me", nil)
@@ -233,6 +239,10 @@ func TestSessionMeAndLogout(t *testing.T) {
 }
 
 func TestEmbeddedSPAServesIndexHTML(t *testing.T) {
+	if _, err := web.DistFS.Open("dist/index.html"); err != nil {
+		t.Skip("web/dist/index.html not built; run make build-web first")
+	}
+
 	handler := setupTestApp(t)
 
 	req := httptest.NewRequest(http.MethodGet, "/", nil)

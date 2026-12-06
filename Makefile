@@ -12,7 +12,7 @@ build-go:
 
 build: build-web build-go
 
-test-go:
+test-go: build-web
 	go test ./...
 
 test-web:

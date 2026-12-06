@@ -14,3 +14,4 @@
 # OS / Editor
 .DS_Store
 *.swp
+*.tsbuildinfo
