@@ -115,9 +115,34 @@ To place a modular or third-party app at `<app>.<DOMAIN>` behind Ollin authentic
 1. Register a GitHub Actions self-hosted runner on the server (with the runner user in the `docker` group and write access to `/opt/ollin`).
 2. Push to `main` (or trigger **Build and Deploy** manually from GitHub Actions).
 
-## 6. Manual start / update
+## 6. Universal updates & rollback (`update.sh` / `rollback.sh`)
 
-If you need to start or update the stack manually on the server:
+Use `update.sh` to update **Ollin Core** and/or attached **Apps** safely with automatic pre-update snapshots:
+
+```bash
+# Update Ollin Core and all attached Apps
+./update.sh
+
+# Update Ollin Core only
+./update.sh core
+
+# Update a single attached App by slug
+./update.sh notes
+```
+
+Before pulling any image, `update.sh` creates a timestamped snapshot under `/opt/ollin/backups/<timestamp>/` containing:
+- `pg_dump` backups (`ollin.sql` and each `ollin_app_<slug>.sql` for the targeted scope).
+- `manifest.json` recording the pre-update immutable image IDs and RepoDigests for **Ollin Core** and attached **Apps**.
+
+Older snapshots beyond the last 5 are automatically pruned. If `ollin update-apps` reports a partial failure, `update.sh` preserves the pre-update snapshot intact and exits non-zero with instructions to roll back.
+
+To restore PostgreSQL dumps and revert **Ollin Core** and/or **App** containers to a recorded snapshot:
+
+```bash
+./rollback.sh <timestamp>
+```
+
+If you need to start or inspect the stack manually on the server:
 
 ```bash
 docker compose --env-file /opt/ollin/.env -f /opt/ollin/compose.yml pull

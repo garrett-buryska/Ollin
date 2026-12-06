@@ -3,6 +3,8 @@ set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SETUP_SCRIPT="${REPO_ROOT}/setup.sh"
+UPDATE_SCRIPT="${REPO_ROOT}/update.sh"
+ROLLBACK_SCRIPT="${REPO_ROOT}/rollback.sh"
 
 fail() {
   echo "FAIL: $*" >&2
@@ -280,8 +282,348 @@ test_missing_domain_exits_nonzero() {
   assert_contains "$output" "DOMAIN is required" "error message for missing DOMAIN"
 }
 
+setup_update_test_env() {
+  local tmpdir="$1"
+  local stub_bin="${tmpdir}/bin"
+  local ollin_dir="${tmpdir}/opt/ollin"
+  local log_file="${tmpdir}/commands.log"
+  mkdir -p "$stub_bin" "$ollin_dir"
+  : >"$log_file"
+
+  cat >"${ollin_dir}/.env" <<'EOF'
+DOMAIN=home.example.com
+POSTGRES_USER=ollin
+POSTGRES_PASSWORD=secret
+POSTGRES_DB=ollin
+OLLIN_IMAGE=ghcr.io/garrett-buryska/ollin:latest
+EOF
+  cp "${REPO_ROOT}/compose.yml" "${ollin_dir}/compose.yml"
+
+  cat >"${stub_bin}/docker" <<STUB
+#!/usr/bin/env bash
+set -euo pipefail
+echo "docker \$*" >> "${log_file}"
+
+if [[ "\${1:-}" == "compose" ]]; then
+  shift
+  while [[ \$# -gt 0 ]]; do
+    case "\$1" in
+      --env-file|-f) shift 2 ;;
+      *) break ;;
+    esac
+  done
+  case "\${1:-}" in
+    ps)
+      echo "core-cid-1"
+      exit 0
+      ;;
+    exec)
+      shift
+      if [[ "\${1:-}" == "-T" ]]; then shift; fi
+      local_svc="\${1:-}"
+      shift || true
+      if [[ "\$local_svc" == "postgres" ]]; then
+        case "\${1:-}" in
+          psql)
+            shift
+            if [[ "\$*" == *"pg_database"* ]]; then
+              printf 'ollin\nollin_app_notes\n'
+            elif [[ "\$*" == *"installed_apps"* ]]; then
+              printf 'notes|notes|ghcr.io/garrett-buryska/ollin-notes:latest|app-cid-1|8081|8080\n'
+            fi
+            exit 0
+            ;;
+          pg_dump)
+            shift
+            db=""
+            while [[ \$# -gt 0 ]]; do
+              case "\$1" in
+                -d) db="\$2"; shift 2 ;;
+                *) shift ;;
+              esac
+            done
+            echo "-- pg_dump for \${db}"
+            exit 0
+            ;;
+        esac
+      elif [[ "\$local_svc" == "ollin" ]]; then
+        if [[ "\${FAIL_UPDATE_APPS:-0}" == "1" ]]; then
+          echo "failed: notes (ghcr.io/garrett-buryska/ollin-notes:latest): pull error" >&2
+          exit 1
+        fi
+        echo "succeeded: notes (ghcr.io/garrett-buryska/ollin-notes:latest)"
+        exit 0
+      fi
+      ;;
+    pull|up)
+      exit 0
+      ;;
+  esac
+fi
+
+if [[ "\${1:-}" == "inspect" ]]; then
+  fmt=""
+  target=""
+  shift
+  while [[ \$# -gt 0 ]]; do
+    case "\$1" in
+      --format) fmt="\$2"; shift 2 ;;
+      *) target="\$1"; shift ;;
+    esac
+  done
+  case "\${target}:\${fmt}" in
+    "core-cid-1:{{.Image}}") echo "sha256:core-old-id" ;;
+    "core-cid-1:{{.Config.Image}}") echo "ghcr.io/garrett-buryska/ollin:latest" ;;
+    "app-cid-1:{{.Image}}"|"ollin-app-notes:{{.Image}}") echo "sha256:notes-old-id" ;;
+    "app-cid-1:{{.Config.Image}}"|"ollin-app-notes:{{.Config.Image}}") echo "ghcr.io/garrett-buryska/ollin-notes:latest" ;;
+    *) echo "" ;;
+  esac
+  exit 0
+fi
+
+if [[ "\${1:-}" == "image" && "\${2:-}" == "inspect" ]]; then
+  shift 2
+  fmt=""
+  target=""
+  while [[ \$# -gt 0 ]]; do
+    case "\$1" in
+      --format) fmt="\$2"; shift 2 ;;
+      *) target="\$1"; shift ;;
+    esac
+  done
+  case "\$target" in
+    "sha256:core-old-id") echo "ghcr.io/garrett-buryska/ollin@sha256:coreolddigest" ;;
+    "sha256:notes-old-id") echo "ghcr.io/garrett-buryska/ollin-notes@sha256:notesolddigest" ;;
+    *) echo "" ;;
+  esac
+  exit 0
+fi
+STUB
+  chmod +x "${stub_bin}/docker"
+}
+
+test_update_all_snapshots_before_pull_and_updates_core_and_apps() {
+  local tmpdir
+  tmpdir="$(mktemp -d)"
+  trap 'rm -rf "$tmpdir"' RETURN
+
+  setup_update_test_env "$tmpdir"
+  local stub_bin="${tmpdir}/bin"
+  local ollin_dir="${tmpdir}/opt/ollin"
+  local log_file="${tmpdir}/commands.log"
+  local test_path="${stub_bin}:/usr/bin:/bin:/usr/sbin:/sbin"
+
+  env PATH="$test_path" \
+    OLLIN_DIR="$ollin_dir" \
+    BACKUP_TIMESTAMP="20261206T010000Z" \
+    bash "$UPDATE_SCRIPT"
+
+  local snap="${ollin_dir}/backups/20261206T010000Z"
+  [[ -f "${snap}/ollin.sql" ]] || fail "missing ollin.sql snapshot"
+  [[ -f "${snap}/ollin_app_notes.sql" ]] || fail "missing ollin_app_notes.sql snapshot"
+  [[ -f "${snap}/manifest.json" ]] || fail "missing manifest.json snapshot"
+
+  assert_contains "$(cat "${snap}/ollin.sql")" "-- pg_dump for ollin" "ollin dump content"
+  assert_contains "$(cat "${snap}/ollin_app_notes.sql")" "-- pg_dump for ollin_app_notes" "app dump content"
+
+  local manifest
+  manifest="$(cat "${snap}/manifest.json")"
+  assert_contains "$manifest" "sha256:core-old-id" "manifest core image_id"
+  assert_contains "$manifest" "ghcr.io/garrett-buryska/ollin@sha256:coreolddigest" "manifest core digest"
+  assert_contains "$manifest" "sha256:notes-old-id" "manifest app image_id"
+  assert_contains "$manifest" "ghcr.io/garrett-buryska/ollin-notes@sha256:notesolddigest" "manifest app digest"
+
+  local log_content
+  log_content="$(cat "$log_file")"
+  assert_contains "$log_content" "docker compose --env-file ${ollin_dir}/.env -f ${ollin_dir}/compose.yml pull ollin" "should pull ollin"
+  assert_contains "$log_content" "docker compose --env-file ${ollin_dir}/.env -f ${ollin_dir}/compose.yml up -d ollin" "should start updated ollin"
+  assert_contains "$log_content" "exec -T ollin /usr/local/bin/ollin update-apps" "should run ollin update-apps"
+
+  # Verify pg_dump happened before pull
+  local dump_line pull_line
+  dump_line="$(grep -n "pg_dump" "$log_file" | head -n1 | cut -d: -f1)"
+  pull_line="$(grep -n "pull ollin" "$log_file" | head -n1 | cut -d: -f1)"
+  if [[ "$dump_line" -ge "$pull_line" ]]; then
+    fail "expected pg_dump (line ${dump_line}) before pull (line ${pull_line})"
+  fi
+}
+
+test_update_core_only_snapshots_core_and_skips_update_apps() {
+  local tmpdir
+  tmpdir="$(mktemp -d)"
+  trap 'rm -rf "$tmpdir"' RETURN
+
+  setup_update_test_env "$tmpdir"
+  local stub_bin="${tmpdir}/bin"
+  local ollin_dir="${tmpdir}/opt/ollin"
+  local log_file="${tmpdir}/commands.log"
+  local test_path="${stub_bin}:/usr/bin:/bin:/usr/sbin:/sbin"
+
+  env PATH="$test_path" \
+    OLLIN_DIR="$ollin_dir" \
+    BACKUP_TIMESTAMP="20261206T020000Z" \
+    bash "$UPDATE_SCRIPT" core
+
+  local snap="${ollin_dir}/backups/20261206T020000Z"
+  [[ -f "${snap}/ollin.sql" ]] || fail "missing ollin.sql snapshot for core update"
+  [[ ! -f "${snap}/ollin_app_notes.sql" ]] || fail "core-only update should not dump app DBs"
+  [[ -f "${snap}/manifest.json" ]] || fail "missing manifest.json"
+
+  local log_content
+  log_content="$(cat "$log_file")"
+  assert_contains "$log_content" "pull ollin" "should pull ollin"
+  assert_contains "$log_content" "up -d ollin" "should recreate ollin"
+  assert_not_contains "$log_content" "update-apps" "core-only update must not run update-apps"
+}
+
+test_update_single_app_slug_routes_to_ollin_update_apps_slug() {
+  local tmpdir
+  tmpdir="$(mktemp -d)"
+  trap 'rm -rf "$tmpdir"' RETURN
+
+  setup_update_test_env "$tmpdir"
+  local stub_bin="${tmpdir}/bin"
+  local ollin_dir="${tmpdir}/opt/ollin"
+  local log_file="${tmpdir}/commands.log"
+  local test_path="${stub_bin}:/usr/bin:/bin:/usr/sbin:/sbin"
+
+  env PATH="$test_path" \
+    OLLIN_DIR="$ollin_dir" \
+    BACKUP_TIMESTAMP="20261206T030000Z" \
+    bash "$UPDATE_SCRIPT" notes
+
+  local snap="${ollin_dir}/backups/20261206T030000Z"
+  [[ -f "${snap}/ollin.sql" ]] || fail "missing ollin.sql"
+  [[ -f "${snap}/ollin_app_notes.sql" ]] || fail "missing ollin_app_notes.sql"
+  [[ -f "${snap}/manifest.json" ]] || fail "missing manifest.json"
+
+  local log_content
+  log_content="$(cat "$log_file")"
+  assert_not_contains "$log_content" "pull ollin" "single-app update must not pull ollin core"
+  assert_contains "$log_content" "exec -T ollin /usr/local/bin/ollin update-apps notes" "should route to ollin update-apps notes"
+}
+
+test_update_prunes_backups_beyond_last_5() {
+  local tmpdir
+  tmpdir="$(mktemp -d)"
+  trap 'rm -rf "$tmpdir"' RETURN
+
+  setup_update_test_env "$tmpdir"
+  local stub_bin="${tmpdir}/bin"
+  local ollin_dir="${tmpdir}/opt/ollin"
+  local test_path="${stub_bin}:/usr/bin:/bin:/usr/sbin:/sbin"
+
+  local ts
+  for ts in 20261201T000000Z 20261202T000000Z 20261203T000000Z 20261204T000000Z 20261205T000000Z 20261206T000000Z; do
+    mkdir -p "${ollin_dir}/backups/${ts}"
+  done
+
+  env PATH="$test_path" \
+    OLLIN_DIR="$ollin_dir" \
+    BACKUP_TIMESTAMP="20261206T040000Z" \
+    bash "$UPDATE_SCRIPT" core
+
+  local count
+  count="$(find "${ollin_dir}/backups" -mindepth 1 -maxdepth 1 -type d | wc -l | tr -d ' ')"
+  assert_eq "5" "$count" "should retain exactly 5 backups"
+  [[ ! -d "${ollin_dir}/backups/20261201T000000Z" ]] || fail "oldest backup 20261201T000000Z should be pruned"
+  [[ ! -d "${ollin_dir}/backups/20261202T000000Z" ]] || fail "second oldest backup 20261202T000000Z should be pruned"
+  [[ -d "${ollin_dir}/backups/20261206T040000Z" ]] || fail "newest backup should be kept"
+}
+
+test_update_preserves_snapshot_on_partial_failure_with_rollback_guidance() {
+  local tmpdir
+  tmpdir="$(mktemp -d)"
+  trap 'rm -rf "$tmpdir"' RETURN
+
+  setup_update_test_env "$tmpdir"
+  local stub_bin="${tmpdir}/bin"
+  local ollin_dir="${tmpdir}/opt/ollin"
+  local test_path="${stub_bin}:/usr/bin:/bin:/usr/sbin:/sbin"
+
+  local output
+  if output="$(env PATH="$test_path" OLLIN_DIR="$ollin_dir" BACKUP_TIMESTAMP="20261206T050000Z" FAIL_UPDATE_APPS=1 bash "$UPDATE_SCRIPT" 2>&1)"; then
+    fail "expected update.sh to exit non-zero when update-apps fails"
+  fi
+
+  local snap="${ollin_dir}/backups/20261206T050000Z"
+  [[ -f "${snap}/ollin.sql" ]] || fail "snapshot ollin.sql must be preserved on failure"
+  [[ -f "${snap}/ollin_app_notes.sql" ]] || fail "snapshot ollin_app_notes.sql must be preserved on failure"
+  [[ -f "${snap}/manifest.json" ]] || fail "snapshot manifest.json must be preserved on failure"
+  assert_contains "$output" "rollback.sh 20261206T050000Z" "failure output should include rollback.sh <timestamp> guidance"
+}
+
+test_rollback_restores_dumps_and_reverts_core_and_app_containers() {
+  local tmpdir
+  tmpdir="$(mktemp -d)"
+  trap 'rm -rf "$tmpdir"' RETURN
+
+  setup_update_test_env "$tmpdir"
+  local stub_bin="${tmpdir}/bin"
+  local ollin_dir="${tmpdir}/opt/ollin"
+  local log_file="${tmpdir}/commands.log"
+  local test_path="${stub_bin}:/usr/bin:/bin:/usr/sbin:/sbin"
+
+  # Extend docker stub to record stdin for psql and handle rm/run/inspect for app container
+  cat >>"${stub_bin}/docker" <<STUB
+
+if [[ "\${1:-}" == "rm" ]]; then
+  exit 0
+fi
+
+if [[ "\${1:-}" == "run" ]]; then
+  echo "reverted-app-cid-99"
+  exit 0
+fi
+STUB
+
+  # First create a real snapshot via update.sh
+  env PATH="$test_path" \
+    OLLIN_DIR="$ollin_dir" \
+    BACKUP_TIMESTAMP="20261206T060000Z" \
+    bash "$UPDATE_SCRIPT"
+
+  : >"$log_file"
+
+  # Now run rollback.sh against that snapshot
+  env PATH="$test_path" \
+    OLLIN_DIR="$ollin_dir" \
+    bash "$ROLLBACK_SCRIPT" "20261206T060000Z"
+
+  local log_content
+  log_content="$(cat "$log_file")"
+  assert_contains "$log_content" "exec -T postgres psql" "should restore postgres dumps via psql"
+  assert_contains "$log_content" "-d ollin" "should restore ollin database"
+  assert_contains "$log_content" "-d ollin_app_notes" "should restore ollin_app_notes database"
+  assert_contains "$log_content" "up -d --no-build --pull never ollin" "should revert ollin core container"
+  assert_contains "$log_content" "docker rm -f ollin-app-notes" "should remove updated app container"
+  assert_contains "$log_content" "ghcr.io/garrett-buryska/ollin-notes@sha256:notesolddigest" "should recreate app container with recorded pre-update digest"
+}
+
+test_rollback_missing_snapshot_exits_nonzero() {
+  local tmpdir
+  tmpdir="$(mktemp -d)"
+  trap 'rm -rf "$tmpdir"' RETURN
+
+  setup_update_test_env "$tmpdir"
+  local stub_bin="${tmpdir}/bin"
+  local ollin_dir="${tmpdir}/opt/ollin"
+  local test_path="${stub_bin}:/usr/bin:/bin:/usr/sbin:/sbin"
+
+  if env PATH="$test_path" OLLIN_DIR="$ollin_dir" bash "$ROLLBACK_SCRIPT" "nonexistent-ts" >/dev/null 2>&1; then
+    fail "expected rollback.sh to fail for missing snapshot"
+  fi
+}
+
 test_fresh_install_provisions_prereqs_env_caddy_tunnel_and_compose
 test_idempotent_rerun_skips_installed_prereqs_and_preserves_env
 test_optional_tunnel_token_skips_cloudflared_service_install
 test_missing_domain_exits_nonzero
+test_update_all_snapshots_before_pull_and_updates_core_and_apps
+test_update_core_only_snapshots_core_and_skips_update_apps
+test_update_single_app_slug_routes_to_ollin_update_apps_slug
+test_update_prunes_backups_beyond_last_5
+test_update_preserves_snapshot_on_partial_failure_with_rollback_guidance
+test_rollback_restores_dumps_and_reverts_core_and_app_containers
+test_rollback_missing_snapshot_exits_nonzero
 echo "PASS: all host script tests"
