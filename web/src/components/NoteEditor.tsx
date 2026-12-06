@@ -8,6 +8,7 @@ import { useEffect, useState } from "react";
 interface NoteEditorProps {
   value: string;
   onChange: (markdown: string) => void;
+  readOnly?: boolean;
 }
 
 interface MarkdownStorage {
@@ -21,11 +22,12 @@ function getEditorMarkdown(editor: Editor): string {
   return storage.markdown?.getMarkdown() ?? "";
 }
 
-export function NoteEditor({ value, onChange }: NoteEditorProps) {
+export function NoteEditor({ value, onChange, readOnly = false }: NoteEditorProps) {
   const [linkOpen, setLinkOpen] = useState(false);
   const [linkUrl, setLinkUrl] = useState("");
 
   const editor = useEditor({
+    editable: !readOnly,
     extensions: [
       StarterKit.configure({
         link: { openOnClick: false, autolink: true },
@@ -43,6 +45,13 @@ export function NoteEditor({ value, onChange }: NoteEditorProps) {
       onChange(getEditorMarkdown(updated));
     },
   });
+
+  useEffect(() => {
+    if (!editor) return;
+    if (editor.isEditable !== !readOnly) {
+      editor.setEditable(!readOnly);
+    }
+  }, [editor, readOnly]);
 
   useEffect(() => {
     if (!editor) return;
@@ -143,11 +152,12 @@ export function NoteEditor({ value, onChange }: NoteEditorProps) {
 
   return (
     <div className="rounded-xl border border-stone-300 bg-white">
-      <div
-        role="toolbar"
-        aria-label="Formatting toolbar"
-        className="flex flex-wrap items-center gap-1.5 border-b border-stone-200 bg-stone-50 px-3 py-2 rounded-t-xl"
-      >
+      {!readOnly && (
+        <div
+          role="toolbar"
+          aria-label="Formatting toolbar"
+          className="flex flex-wrap items-center gap-1.5 border-b border-stone-200 bg-stone-50 px-3 py-2 rounded-t-xl"
+        >
         {formattingButtons.map((btn) => (
           <span key={btn.label} className="contents">
             {btn.separatorBefore && (
@@ -178,9 +188,10 @@ export function NoteEditor({ value, onChange }: NoteEditorProps) {
         >
           Link
         </button>
-      </div>
+        </div>
+      )}
 
-      {linkOpen && (
+      {!readOnly && linkOpen && (
         <div className="flex flex-wrap items-center gap-2 border-b border-stone-200 bg-stone-50 px-3 py-2">
           <input
             type="url"

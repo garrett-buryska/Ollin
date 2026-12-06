@@ -314,7 +314,11 @@ export default function App() {
             </div>
           </div>
         ) : view === "notes" ? (
-          <NotesView onBack={() => setView("home")} />
+          <NotesView
+            currentMemberId={member.id}
+            currentMemberRole={member.role}
+            onBack={() => setView("home")}
+          />
         ) : view === "calendar" ? (
           <CalendarView currentMember={member} onBack={() => setView("home")} />
         ) : view === "household" && member.role === "admin" ? (

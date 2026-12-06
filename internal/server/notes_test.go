@@ -288,3 +288,300 @@ func TestNotesGetUpdateDeleteAndOwnerIsolation(t *testing.T) {
 		t.Fatalf("expected 404 after delete, got %d", afterRec.Code)
 	}
 }
+
+func doJSONWithCookie(t *testing.T, handler http.Handler, method, path string, payload any, cookie *http.Cookie) *httptest.ResponseRecorder {
+	t.Helper()
+	var bodyBytes []byte
+	if payload != nil {
+		var err error
+		bodyBytes, err = json.Marshal(payload)
+		if err != nil {
+			t.Fatalf("marshal payload: %v", err)
+		}
+	}
+	req := httptest.NewRequest(method, path, bytes.NewReader(bodyBytes))
+	if payload != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if cookie != nil {
+		req.AddCookie(cookie)
+	}
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	return rec
+}
+
+func TestNotesVisibilityPermissionMatrix(t *testing.T) {
+	handler, pool := setupNotesTestApp(t)
+	adminCookie := authenticateAdmin(t, handler)
+	bobCookie := createAuthenticatedMember(t, handler, pool, "bob")
+	carolCookie := createAuthenticatedMember(t, handler, pool, "carol")
+
+	// Invalid visibility is rejected.
+	badVisRec := doJSONWithCookie(t, handler, http.MethodPost, "/api/notes", map[string]any{
+		"title":      "Bad Vis",
+		"body":       "nope",
+		"visibility": "public",
+	}, bobCookie)
+	if badVisRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid visibility, got %d: %s", badVisRec.Code, badVisRec.Body.String())
+	}
+
+	createNote := func(cookie *http.Cookie, title, vis string) notes.Note {
+		rec := doJSONWithCookie(t, handler, http.MethodPost, "/api/notes", map[string]any{
+			"title":      title,
+			"body":       "body for " + title,
+			"visibility": vis,
+		}, cookie)
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("create %s (%s) failed: %d %s", title, vis, rec.Code, rec.Body.String())
+		}
+		var resp struct {
+			Note notes.Note `json:"note"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("decode note: %v", err)
+		}
+		return resp.Note
+	}
+
+	privNote := createNote(bobCookie, "Bob Private", "private")
+	viewNote := createNote(bobCookie, "Bob Household View", "household_view")
+	editNote := createNote(bobCookie, "Bob Household Edit", "household_edit")
+
+	if viewNote.OwnerUsername != "bob" {
+		t.Errorf("expected owner_username 'bob', got %q", viewNote.OwnerUsername)
+	}
+
+	// Carol sees household_view and household_edit, but not Bob's private note.
+	carolListRec := doJSONWithCookie(t, handler, http.MethodGet, "/api/notes", nil, carolCookie)
+	if carolListRec.Code != http.StatusOK {
+		t.Fatalf("carol list failed: %d", carolListRec.Code)
+	}
+	var carolList struct {
+		Notes []notes.Note `json:"notes"`
+	}
+	if err := json.Unmarshal(carolListRec.Body.Bytes(), &carolList); err != nil {
+		t.Fatalf("decode carol list: %v", err)
+	}
+	if len(carolList.Notes) != 2 {
+		t.Fatalf("expected 2 notes visible to carol, got %d", len(carolList.Notes))
+	}
+
+	// Carol can GET household_view and household_edit, gets 404 for private.
+	if rec := doJSONWithCookie(t, handler, http.MethodGet, "/api/notes/"+privNote.ID, nil, carolCookie); rec.Code != http.StatusNotFound {
+		t.Errorf("expected 404 for carol GET private note, got %d", rec.Code)
+	}
+	if rec := doJSONWithCookie(t, handler, http.MethodGet, "/api/notes/"+viewNote.ID, nil, carolCookie); rec.Code != http.StatusOK {
+		t.Errorf("expected 200 for carol GET household_view note, got %d", rec.Code)
+	}
+	if rec := doJSONWithCookie(t, handler, http.MethodGet, "/api/notes/"+editNote.ID, nil, carolCookie); rec.Code != http.StatusOK {
+		t.Errorf("expected 200 for carol GET household_edit note, got %d", rec.Code)
+	}
+
+	// Carol cannot PUT household_view (403), but CAN PUT household_edit (200).
+	if rec := doJSONWithCookie(t, handler, http.MethodPut, "/api/notes/"+viewNote.ID, map[string]any{
+		"title": "Hacked",
+		"body":  "nope",
+	}, carolCookie); rec.Code != http.StatusForbidden {
+		t.Errorf("expected 403 for carol PUT household_view, got %d", rec.Code)
+	}
+	if rec := doJSONWithCookie(t, handler, http.MethodPut, "/api/notes/"+editNote.ID, map[string]any{
+		"title": "Bob Household Edit (Carol)",
+		"body":  "collaborative edit",
+	}, carolCookie); rec.Code != http.StatusOK {
+		t.Errorf("expected 200 for carol PUT household_edit, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// Carol cannot change visibility or delete Bob's household_edit or household_view notes (403).
+	if rec := doJSONWithCookie(t, handler, http.MethodPatch, "/api/notes/"+editNote.ID+"/visibility", map[string]any{
+		"visibility": "private",
+	}, carolCookie); rec.Code != http.StatusForbidden {
+		t.Errorf("expected 403 for carol PATCH visibility on household_edit, got %d", rec.Code)
+	}
+	if rec := doJSONWithCookie(t, handler, http.MethodDelete, "/api/notes/"+editNote.ID, nil, carolCookie); rec.Code != http.StatusForbidden {
+		t.Errorf("expected 403 for carol DELETE household_edit, got %d", rec.Code)
+	}
+	if rec := doJSONWithCookie(t, handler, http.MethodDelete, "/api/notes/"+viewNote.ID, nil, carolCookie); rec.Code != http.StatusForbidden {
+		t.Errorf("expected 403 for carol DELETE household_view, got %d", rec.Code)
+	}
+
+	// Admin cannot access Bob's private note (404).
+	if rec := doJSONWithCookie(t, handler, http.MethodGet, "/api/notes/"+privNote.ID, nil, adminCookie); rec.Code != http.StatusNotFound {
+		t.Errorf("expected 404 for admin GET bob private note, got %d", rec.Code)
+	}
+	if rec := doJSONWithCookie(t, handler, http.MethodDelete, "/api/notes/"+privNote.ID, nil, adminCookie); rec.Code != http.StatusNotFound {
+		t.Errorf("expected 404 for admin DELETE bob private note, got %d", rec.Code)
+	}
+
+	// Admin cannot edit body of Bob's household_view note (403), but CAN change visibility and delete shared notes.
+	if rec := doJSONWithCookie(t, handler, http.MethodPut, "/api/notes/"+viewNote.ID, map[string]any{
+		"title": "Admin Edit",
+		"body":  "nope",
+	}, adminCookie); rec.Code != http.StatusForbidden {
+		t.Errorf("expected 403 for admin PUT household_view, got %d", rec.Code)
+	}
+	if rec := doJSONWithCookie(t, handler, http.MethodPatch, "/api/notes/"+editNote.ID+"/visibility", map[string]any{
+		"visibility": "household_view",
+	}, adminCookie); rec.Code != http.StatusOK {
+		t.Errorf("expected 200 for admin PATCH visibility on household_edit, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if rec := doJSONWithCookie(t, handler, http.MethodDelete, "/api/notes/"+viewNote.ID, nil, adminCookie); rec.Code != http.StatusNoContent {
+		t.Errorf("expected 204 for admin DELETE household_view, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// Owner (Bob) can change his own note's visibility back to private.
+	if rec := doJSONWithCookie(t, handler, http.MethodPatch, "/api/notes/"+editNote.ID+"/visibility", map[string]any{
+		"visibility": "private",
+	}, bobCookie); rec.Code != http.StatusOK {
+		t.Errorf("expected 200 for owner PATCH visibility, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestNotesTagsAndFiltering(t *testing.T) {
+	handler, pool := setupNotesTestApp(t)
+	bobCookie := createAuthenticatedMember(t, handler, pool, "bob")
+	carolCookie := createAuthenticatedMember(t, handler, pool, "carol")
+
+	// Create note with unnormalized/duplicate tags.
+	rec1 := doJSONWithCookie(t, handler, http.MethodPost, "/api/notes", map[string]any{
+		"title":      "Shopping",
+		"body":       "Milk, Eggs",
+		"visibility": "household_view",
+		"tags":       []string{" Groceries ", "Weekly", "groceries", "  "},
+	}, bobCookie)
+	if rec1.Code != http.StatusCreated {
+		t.Fatalf("create note 1 failed: %d %s", rec1.Code, rec1.Body.String())
+	}
+	var resp1 struct {
+		Note notes.Note `json:"note"`
+	}
+	_ = json.Unmarshal(rec1.Body.Bytes(), &resp1)
+	if len(resp1.Note.Tags) != 2 || resp1.Note.Tags[0] != "groceries" || resp1.Note.Tags[1] != "weekly" {
+		t.Fatalf("expected normalized tags [groceries weekly], got %v", resp1.Note.Tags)
+	}
+
+	// Create a private note with tag "secret" and a household_edit note with tag "weekly".
+	doJSONWithCookie(t, handler, http.MethodPost, "/api/notes", map[string]any{
+		"title":      "Bob Secret",
+		"body":       "hidden",
+		"visibility": "private",
+		"tags":       []string{"secret"},
+	}, bobCookie)
+	recEdit := doJSONWithCookie(t, handler, http.MethodPost, "/api/notes", map[string]any{
+		"title":      "Chores",
+		"body":       "Dishes",
+		"visibility": "household_edit",
+		"tags":       []string{"weekly"},
+	}, bobCookie)
+	var respEdit struct {
+		Note notes.Note `json:"note"`
+	}
+	_ = json.Unmarshal(recEdit.Body.Bytes(), &respEdit)
+
+	// Carol filters by ?tag=weekly -> sees 2 notes.
+	listWeekly := doJSONWithCookie(t, handler, http.MethodGet, "/api/notes?tag=Weekly", nil, carolCookie)
+	if listWeekly.Code != http.StatusOK {
+		t.Fatalf("list by tag failed: %d", listWeekly.Code)
+	}
+	var weeklyResp struct {
+		Notes []notes.Note `json:"notes"`
+	}
+	_ = json.Unmarshal(listWeekly.Body.Bytes(), &weeklyResp)
+	if len(weeklyResp.Notes) != 2 {
+		t.Fatalf("expected 2 notes for tag weekly, got %d", len(weeklyResp.Notes))
+	}
+
+	// Carol filters by ?tag=secret -> sees 0 notes.
+	listSecret := doJSONWithCookie(t, handler, http.MethodGet, "/api/notes?tag=secret", nil, carolCookie)
+	var secretResp struct {
+		Notes []notes.Note `json:"notes"`
+	}
+	_ = json.Unmarshal(listSecret.Body.Bytes(), &secretResp)
+	if len(secretResp.Notes) != 0 {
+		t.Fatalf("expected 0 notes for tag secret, got %d", len(secretResp.Notes))
+	}
+
+	// Carol updates tags on household_edit note.
+	updRec := doJSONWithCookie(t, handler, http.MethodPut, "/api/notes/"+respEdit.Note.ID, map[string]any{
+		"title": "Chores",
+		"body":  "Dishes and laundry",
+		"tags":  []string{"weekly", "chores"},
+	}, carolCookie)
+	if updRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 updating household_edit tags, got %d: %s", updRec.Code, updRec.Body.String())
+	}
+	var updResp struct {
+		Note notes.Note `json:"note"`
+	}
+	_ = json.Unmarshal(updRec.Body.Bytes(), &updResp)
+	if len(updResp.Note.Tags) != 2 || updResp.Note.Tags[1] != "chores" {
+		t.Fatalf("expected tags [weekly chores], got %v", updResp.Note.Tags)
+	}
+}
+
+func TestNotesFullTextSearchAndIsolation(t *testing.T) {
+	handler, pool := setupNotesTestApp(t)
+	bobCookie := createAuthenticatedMember(t, handler, pool, "bob")
+	carolCookie := createAuthenticatedMember(t, handler, pool, "carol")
+
+	doJSONWithCookie(t, handler, http.MethodPost, "/api/notes", map[string]any{
+		"title":      "Secret Vacation Plan",
+		"body":       "Booking flights to Tokyo",
+		"visibility": "private",
+	}, bobCookie)
+	doJSONWithCookie(t, handler, http.MethodPost, "/api/notes", map[string]any{
+		"title":      "Weekly Groceries",
+		"body":       "Apples, bananas, sourdough bread",
+		"visibility": "household_view",
+		"tags":       []string{"food"},
+	}, bobCookie)
+	doJSONWithCookie(t, handler, http.MethodPost, "/api/notes", map[string]any{
+		"title":      "Sourdough Starter Guide",
+		"body":       "Feed flour and water daily",
+		"visibility": "household_edit",
+		"tags":       []string{"baking"},
+	}, bobCookie)
+	doJSONWithCookie(t, handler, http.MethodPost, "/api/notes", map[string]any{
+		"title":      "Carol Tokyo Notes",
+		"body":       "Sushi spots",
+		"visibility": "private",
+	}, carolCookie)
+
+	search := func(cookie *http.Cookie, query string) []notes.Note {
+		rec := doJSONWithCookie(t, handler, http.MethodGet, "/api/notes"+query, nil, cookie)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("search %s failed: %d %s", query, rec.Code, rec.Body.String())
+		}
+		var resp struct {
+			Notes []notes.Note `json:"notes"`
+		}
+		_ = json.Unmarshal(rec.Body.Bytes(), &resp)
+		return resp.Notes
+	}
+
+	// Search isolation: Carol only sees her own private Tokyo note; Bob only sees his.
+	carolTokyo := search(carolCookie, "?q=tokyo")
+	if len(carolTokyo) != 1 || carolTokyo[0].Title != "Carol Tokyo Notes" {
+		t.Fatalf("expected only Carol Tokyo Notes, got %+v", carolTokyo)
+	}
+	bobTokyo := search(bobCookie, "?q=tokyo")
+	if len(bobTokyo) != 1 || bobTokyo[0].Title != "Secret Vacation Plan" {
+		t.Fatalf("expected only Secret Vacation Plan, got %+v", bobTokyo)
+	}
+
+	// Title match (weight A) ranks above body match (weight B).
+	sourdough := search(carolCookie, "?q=sourdough")
+	if len(sourdough) != 2 {
+		t.Fatalf("expected 2 sourdough notes, got %d", len(sourdough))
+	}
+	if sourdough[0].Title != "Sourdough Starter Guide" {
+		t.Errorf("expected title match first, got %q", sourdough[0].Title)
+	}
+
+	// Combined search + tag filter.
+	combined := search(carolCookie, "?q=sourdough&tag=food")
+	if len(combined) != 1 || combined[0].Title != "Weekly Groceries" {
+		t.Fatalf("expected only Weekly Groceries for q=sourdough&tag=food, got %+v", combined)
+	}
+}

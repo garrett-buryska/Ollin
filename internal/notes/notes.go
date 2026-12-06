@@ -1,6 +1,7 @@
 package notes
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -16,18 +17,31 @@ import (
 type Visibility string
 
 const (
-	VisibilityPrivate Visibility = "private"
+	VisibilityPrivate       Visibility = "private"
+	VisibilityHouseholdView Visibility = "household_view"
+	VisibilityHouseholdEdit Visibility = "household_edit"
 )
+
+func parseVisibility(raw string) (Visibility, bool) {
+	switch Visibility(raw) {
+	case VisibilityPrivate, VisibilityHouseholdView, VisibilityHouseholdEdit:
+		return Visibility(raw), true
+	default:
+		return "", false
+	}
+}
 
 // Note represents a Member's Markdown note stored in PostgreSQL.
 type Note struct {
-	ID         string     `json:"id"`
-	OwnerID    string     `json:"owner_id"`
-	Title      string     `json:"title"`
-	Body       string     `json:"body"`
-	Visibility Visibility `json:"visibility"`
-	CreatedAt  time.Time  `json:"created_at"`
-	UpdatedAt  time.Time  `json:"updated_at"`
+	ID            string     `json:"id"`
+	OwnerID       string     `json:"owner_id"`
+	OwnerUsername string     `json:"owner_username"`
+	Title         string     `json:"title"`
+	Body          string     `json:"body"`
+	Visibility    Visibility `json:"visibility"`
+	Tags          []string   `json:"tags"`
+	CreatedAt     time.Time  `json:"created_at"`
+	UpdatedAt     time.Time  `json:"updated_at"`
 }
 
 // Handler serves HTTP endpoints for Notes.
@@ -42,8 +56,10 @@ func NewHandler(pool *pgxpool.Pool, authHandler *auth.Handler) *Handler {
 }
 
 type noteInput struct {
-	Title string `json:"title"`
-	Body  string `json:"body"`
+	Title      string   `json:"title"`
+	Body       string   `json:"body"`
+	Visibility string   `json:"visibility"`
+	Tags       []string `json:"tags"`
 }
 
 func decodeNoteInput(w http.ResponseWriter, r *http.Request) (noteInput, bool) {
@@ -61,25 +77,89 @@ func decodeNoteInput(w http.ResponseWriter, r *http.Request) (noteInput, bool) {
 	return req, true
 }
 
+const noteSelectColumns = `
+	n.id::text, n.owner_id::text, m.username, n.title, n.body, n.visibility, n.tags, n.created_at, n.updated_at
+`
+
 func scanNote(row pgx.Row) (Note, error) {
 	var n Note
-	err := row.Scan(&n.ID, &n.OwnerID, &n.Title, &n.Body, &n.Visibility, &n.CreatedAt, &n.UpdatedAt)
+	err := row.Scan(
+		&n.ID,
+		&n.OwnerID,
+		&n.OwnerUsername,
+		&n.Title,
+		&n.Body,
+		&n.Visibility,
+		&n.Tags,
+		&n.CreatedAt,
+		&n.UpdatedAt,
+	)
+	if n.Tags == nil {
+		n.Tags = []string{}
+	}
 	return n, err
 }
 
-// List returns all Private Notes owned by the authenticated Member.
+func (h *Handler) fetchNoteByID(ctx context.Context, id string) (Note, error) {
+	return scanNote(h.pool.QueryRow(ctx, `
+		SELECT `+noteSelectColumns+`
+		FROM notes n
+		JOIN members m ON m.id = n.owner_id
+		WHERE n.id::text = $1
+	`, id))
+}
+
+func normalizeTags(raw []string) []string {
+	seen := make(map[string]struct{}, len(raw))
+	out := make([]string, 0, len(raw))
+	for _, t := range raw {
+		clean := strings.ToLower(strings.TrimSpace(t))
+		if clean == "" {
+			continue
+		}
+		if _, exists := seen[clean]; exists {
+			continue
+		}
+		seen[clean] = struct{}{}
+		out = append(out, clean)
+	}
+	return out
+}
+
+// List returns all Notes the authenticated Member is authorized to view.
 func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 	member, ok := h.auth.RequireAuthenticated(w, r)
 	if !ok {
 		return
 	}
 
-	rows, err := h.pool.Query(r.Context(), `
-		SELECT id::text, owner_id::text, title, body, visibility, created_at, updated_at
-		FROM notes
-		WHERE owner_id = $1 AND visibility = $2
-		ORDER BY updated_at DESC, created_at DESC
-	`, member.ID, string(VisibilityPrivate))
+	tagFilter := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("tag")))
+	searchQuery := strings.TrimSpace(r.URL.Query().Get("q"))
+
+	var (
+		rows pgx.Rows
+		err  error
+	)
+	if searchQuery == "" {
+		rows, err = h.pool.Query(r.Context(), `
+			SELECT `+noteSelectColumns+`
+			FROM notes n
+			JOIN members m ON m.id = n.owner_id
+			WHERE (n.owner_id = $1 OR n.visibility IN ('household_view', 'household_edit'))
+			  AND ($2 = '' OR $2 = ANY(n.tags))
+			ORDER BY n.updated_at DESC, n.created_at DESC
+		`, member.ID, tagFilter)
+	} else {
+		rows, err = h.pool.Query(r.Context(), `
+			SELECT `+noteSelectColumns+`
+			FROM notes n
+			JOIN members m ON m.id = n.owner_id
+			WHERE (n.owner_id = $1 OR n.visibility IN ('household_view', 'household_edit'))
+			  AND ($2 = '' OR $2 = ANY(n.tags))
+			  AND n.search_vector @@ websearch_to_tsquery('english', $3)
+			ORDER BY ts_rank(n.search_vector, websearch_to_tsquery('english', $3)) DESC, n.updated_at DESC, n.created_at DESC
+		`, member.ID, tagFilter, searchQuery)
+	}
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "database error")
 		return
@@ -103,7 +183,7 @@ func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"notes": items})
 }
 
-// Create inserts a new Private Note owned by the authenticated Member.
+// Create inserts a new Note owned by the authenticated Member (Private by default).
 func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 	member, ok := h.auth.RequireAuthenticated(w, r)
 	if !ok {
@@ -115,20 +195,39 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	n, err := scanNote(h.pool.QueryRow(r.Context(), `
-		INSERT INTO notes (owner_id, title, body, visibility)
-		VALUES ($1, $2, $3, $4)
-		RETURNING id::text, owner_id::text, title, body, visibility, created_at, updated_at
-	`, member.ID, input.Title, input.Body, string(VisibilityPrivate)))
+	vis := VisibilityPrivate
+	if input.Visibility != "" {
+		parsed, valid := parseVisibility(input.Visibility)
+		if !valid {
+			writeJSONError(w, http.StatusBadRequest, "invalid visibility")
+			return
+		}
+		vis = parsed
+	}
+
+	tags := normalizeTags(input.Tags)
+
+	var id string
+	err := h.pool.QueryRow(r.Context(), `
+		INSERT INTO notes (owner_id, title, body, visibility, tags)
+		VALUES ($1, $2, $3, $4, $5)
+		RETURNING id::text
+	`, member.ID, input.Title, input.Body, string(vis), tags).Scan(&id)
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "failed to create note")
+		return
+	}
+
+	n, err := h.fetchNoteByID(r.Context(), id)
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "failed to load created note")
 		return
 	}
 
 	writeJSON(w, http.StatusCreated, map[string]any{"note": n})
 }
 
-// Get returns a single Private Note owned by the authenticated Member.
+// Get returns a single Note if the authenticated Member is authorized to view it.
 func (h *Handler) Get(w http.ResponseWriter, r *http.Request) {
 	member, ok := h.auth.RequireAuthenticated(w, r)
 	if !ok {
@@ -136,10 +235,12 @@ func (h *Handler) Get(w http.ResponseWriter, r *http.Request) {
 	}
 
 	n, err := scanNote(h.pool.QueryRow(r.Context(), `
-		SELECT id::text, owner_id::text, title, body, visibility, created_at, updated_at
-		FROM notes
-		WHERE id::text = $1 AND owner_id = $2 AND visibility = $3
-	`, r.PathValue("id"), member.ID, string(VisibilityPrivate)))
+		SELECT `+noteSelectColumns+`
+		FROM notes n
+		JOIN members m ON m.id = n.owner_id
+		WHERE n.id::text = $1
+		  AND (n.owner_id = $2 OR n.visibility IN ('household_view', 'household_edit'))
+	`, r.PathValue("id"), member.ID))
 	if errors.Is(err, pgx.ErrNoRows) {
 		writeJSONError(w, http.StatusNotFound, "note not found")
 		return
@@ -152,7 +253,7 @@ func (h *Handler) Get(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"note": n})
 }
 
-// Update modifies the title and Markdown body of a Private Note owned by the authenticated Member.
+// Update modifies the title and Markdown body of an editable Note.
 func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 	member, ok := h.auth.RequireAuthenticated(w, r)
 	if !ok {
@@ -164,41 +265,136 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	n, err := scanNote(h.pool.QueryRow(r.Context(), `
-		UPDATE notes
-		SET title = $1, body = $2, updated_at = now()
-		WHERE id::text = $3 AND owner_id = $4 AND visibility = $5
-		RETURNING id::text, owner_id::text, title, body, visibility, created_at, updated_at
-	`, input.Title, input.Body, r.PathValue("id"), member.ID, string(VisibilityPrivate)))
-	if errors.Is(err, pgx.ErrNoRows) {
+	existing, err := h.fetchNoteByID(r.Context(), r.PathValue("id"))
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && existing.OwnerID != member.ID && existing.Visibility == VisibilityPrivate) {
 		writeJSONError(w, http.StatusNotFound, "note not found")
 		return
 	}
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "database error")
+		return
+	}
+
+	if existing.OwnerID != member.ID && existing.Visibility == VisibilityHouseholdView {
+		writeJSONError(w, http.StatusForbidden, "note is read-only")
+		return
+	}
+
+	nextVis := existing.Visibility
+	if input.Visibility != "" {
+		parsed, valid := parseVisibility(input.Visibility)
+		if !valid {
+			writeJSONError(w, http.StatusBadRequest, "invalid visibility")
+			return
+		}
+		if parsed != existing.Visibility && existing.OwnerID != member.ID && member.Role != auth.RoleAdmin {
+			writeJSONError(w, http.StatusForbidden, "only the owner or an admin can change visibility")
+			return
+		}
+		nextVis = parsed
+	}
+
+	nextTags := existing.Tags
+	if input.Tags != nil {
+		nextTags = normalizeTags(input.Tags)
+	}
+
+	_, err = h.pool.Exec(r.Context(), `
+		UPDATE notes
+		SET title = $1, body = $2, visibility = $3, tags = $4, updated_at = now()
+		WHERE id::text = $5
+	`, input.Title, input.Body, string(nextVis), nextTags, existing.ID)
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "failed to update note")
 		return
 	}
 
-	writeJSON(w, http.StatusOK, map[string]any{"note": n})
+	updated, err := h.fetchNoteByID(r.Context(), existing.ID)
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "failed to load updated note")
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{"note": updated})
 }
 
-// Delete immediately removes a Private Note owned by the authenticated Member.
+// ChangeVisibility updates a Note's visibility (allowed only for the owner or an Admin).
+func (h *Handler) ChangeVisibility(w http.ResponseWriter, r *http.Request) {
+	member, ok := h.auth.RequireAuthenticated(w, r)
+	if !ok {
+		return
+	}
+
+	var req struct {
+		Visibility string `json:"visibility"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	vis, valid := parseVisibility(req.Visibility)
+	if !valid {
+		writeJSONError(w, http.StatusBadRequest, "invalid visibility")
+		return
+	}
+
+	existing, err := h.fetchNoteByID(r.Context(), r.PathValue("id"))
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && existing.OwnerID != member.ID && existing.Visibility == VisibilityPrivate) {
+		writeJSONError(w, http.StatusNotFound, "note not found")
+		return
+	}
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "database error")
+		return
+	}
+
+	if existing.OwnerID != member.ID && member.Role != auth.RoleAdmin {
+		writeJSONError(w, http.StatusForbidden, "only the owner or an admin can change visibility")
+		return
+	}
+
+	if _, err := h.pool.Exec(r.Context(), `
+		UPDATE notes
+		SET visibility = $1, updated_at = now()
+		WHERE id::text = $2
+	`, string(vis), existing.ID); err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "failed to update visibility")
+		return
+	}
+
+	updated, err := h.fetchNoteByID(r.Context(), existing.ID)
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "failed to load updated note")
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{"note": updated})
+}
+
+// Delete removes a Note (allowed for the owner, or an Admin on Household-shared Notes).
 func (h *Handler) Delete(w http.ResponseWriter, r *http.Request) {
 	member, ok := h.auth.RequireAuthenticated(w, r)
 	if !ok {
 		return
 	}
 
-	tag, err := h.pool.Exec(r.Context(), `
-		DELETE FROM notes
-		WHERE id::text = $1 AND owner_id = $2 AND visibility = $3
-	`, r.PathValue("id"), member.ID, string(VisibilityPrivate))
-	if err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "failed to delete note")
+	existing, err := h.fetchNoteByID(r.Context(), r.PathValue("id"))
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && existing.OwnerID != member.ID && existing.Visibility == VisibilityPrivate) {
+		writeJSONError(w, http.StatusNotFound, "note not found")
 		return
 	}
-	if tag.RowsAffected() == 0 {
-		writeJSONError(w, http.StatusNotFound, "note not found")
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "database error")
+		return
+	}
+
+	if existing.OwnerID != member.ID && member.Role != auth.RoleAdmin {
+		writeJSONError(w, http.StatusForbidden, "only the owner or an admin can delete this note")
+		return
+	}
+
+	if _, err := h.pool.Exec(r.Context(), `DELETE FROM notes WHERE id::text = $1`, existing.ID); err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "failed to delete note")
 		return
 	}
 
