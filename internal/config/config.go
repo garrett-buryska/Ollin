@@ -28,6 +28,7 @@ type Config struct {
 	DockerSocket       string
 	CaddyAdminURL      string
 	CoreInternalURL    string
+	CatalogURL         string
 }
 
 // Load reads configuration from .env (if present) and environment variables.
@@ -70,6 +71,7 @@ func Load() (Config, error) {
 		DockerSocket:       envOrDefault("DOCKER_SOCKET", "/var/run/docker.sock"),
 		CaddyAdminURL:      strings.TrimRight(envOrDefault("CADDY_ADMIN_URL", "http://host.docker.internal:2019"), "/"),
 		CoreInternalURL:    strings.TrimRight(os.Getenv("OLLIN_CORE_URL"), "/"),
+		CatalogURL:         strings.TrimSpace(os.Getenv("CATALOG_URL")),
 	}
 
 	if cfg.DatabaseURL == "" {

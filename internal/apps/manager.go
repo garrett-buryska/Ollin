@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
 	"regexp"
 	"sort"
 	"strings"
@@ -101,13 +102,40 @@ type AttachRawOCIInput struct {
 	Volumes       []string          `json:"volumes,omitempty"`
 }
 
+// AttachManifestInput describes a request to attach an App from an ollin-app.json manifest or Catalog entry.
+type AttachManifestInput struct {
+	ManifestURL string            `json:"manifest_url"`
+	SourceType  string            `json:"source_type,omitempty"`
+	Subdomain   string            `json:"subdomain,omitempty"`
+	Env         map[string]string `json:"env,omitempty"`
+}
+
+type attachSpec struct {
+	Slug          string
+	Subdomain     string
+	Name          string
+	Description   string
+	Version       string
+	Image         string
+	SourceType    string
+	ManifestURL   string
+	ContainerPort int
+	Healthcheck   string
+	Database      string
+	AuthMode      AuthMode
+	Env           map[string]string
+	Volumes       []string
+}
+
 // Manager orchestrates App persistence, Docker containers, and Caddy routes.
 type Manager struct {
-	pool   *pgxpool.Pool
-	cfg    config.Config
-	docker DockerClient
-	caddy  CaddyClient
-	audit  *audit.Store
+	pool             *pgxpool.Pool
+	cfg              config.Config
+	docker           DockerClient
+	caddy            CaddyClient
+	audit            *audit.Store
+	HTTP             *http.Client
+	GitHubRawBaseURL string
 }
 
 // NewManager constructs an Apps Manager backed by PostgreSQL, Docker, and Caddy.
@@ -138,13 +166,89 @@ func (m *Manager) AttachRawOCI(ctx context.Context, actor Actor, in AttachRawOCI
 	if err != nil {
 		return App{}, fmt.Errorf("%w: %v", errValidation, err)
 	}
+	return m.attachNormalized(ctx, actor, attachSpec{
+		Slug:          norm.Subdomain,
+		Subdomain:     norm.Subdomain,
+		Name:          norm.Name,
+		Image:         norm.Image,
+		SourceType:    "oci",
+		ContainerPort: norm.ContainerPort,
+		Database:      norm.Database,
+		AuthMode:      norm.AuthMode,
+		Env:           norm.Env,
+		Volumes:       norm.Volumes,
+	})
+}
 
+// AttachFromManifest resolves and validates an ollin-app.json manifest, merges defaults and
+// required env inputs, and attaches the App.
+func (m *Manager) AttachFromManifest(ctx context.Context, actor Actor, in AttachManifestInput) (App, error) {
+	manifest, resolvedURL, err := m.ResolveAndFetchManifest(ctx, in.ManifestURL)
+	if err != nil {
+		return App{}, err
+	}
+
+	sub := manifest.Slug
+	if strings.TrimSpace(in.Subdomain) != "" {
+		sub, err = validateSubdomainSlug(in.Subdomain, "subdomain")
+		if err != nil {
+			return App{}, fmt.Errorf("%w: %v", errValidation, err)
+		}
+	}
+
+	sourceType := strings.ToLower(strings.TrimSpace(in.SourceType))
+	if sourceType == "" {
+		sourceType = "manifest"
+	}
+	if sourceType != "manifest" && sourceType != "catalog" {
+		return App{}, fmt.Errorf("%w: source_type must be manifest or catalog", errValidation)
+	}
+
+	mergedEnv, err := mergeManifestEnv(manifest.Env, in.Env)
+	if err != nil {
+		return App{}, fmt.Errorf("%w: %v", errValidation, err)
+	}
+
+	return m.attachNormalized(ctx, actor, attachSpec{
+		Slug:          manifest.Slug,
+		Subdomain:     sub,
+		Name:          manifest.Name,
+		Description:   manifest.Description,
+		Version:       manifest.Version,
+		Image:         manifest.Image,
+		SourceType:    sourceType,
+		ManifestURL:   resolvedURL,
+		ContainerPort: manifest.Port,
+		Healthcheck:   manifest.Healthcheck,
+		Database:      manifest.Database,
+		AuthMode:      manifest.AuthMode,
+		Env:           mergedEnv,
+		Volumes:       manifest.Volumes,
+	})
+}
+
+func mergeManifestEnv(schema map[string]ManifestEnvVar, provided map[string]string) (map[string]string, error) {
+	merged := normalizeEnv(provided)
+	for key, spec := range schema {
+		val, exists := merged[key]
+		if (!exists || val == "") && spec.Default != "" {
+			merged[key] = spec.Default
+			val = spec.Default
+		}
+		if spec.Required && strings.TrimSpace(val) == "" {
+			return nil, fmt.Errorf("required environment variable %q is missing", key)
+		}
+	}
+	return merged, nil
+}
+
+func (m *Manager) attachNormalized(ctx context.Context, actor Actor, specData attachSpec) (App, error) {
 	rawToken, tokenHash, err := generateAppToken()
 	if err != nil {
 		return App{}, fmt.Errorf("%w: generate app token: %v", errOrchestration, err)
 	}
 
-	appID, hostPort, err := m.insertPullingApp(ctx, norm, tokenHash)
+	appID, hostPort, err := m.insertPullingApp(ctx, specData, tokenHash)
 	if err != nil {
 		return App{}, err
 	}
@@ -154,8 +258,8 @@ func (m *Manager) AttachRawOCI(ctx context.Context, actor Actor, in AttachRawOCI
 	}
 
 	var prov provisionedDB
-	if norm.Database == "postgres" {
-		prov, err = provisionAppDatabase(ctx, m.pool, m.cfg.DatabaseURL, norm.Subdomain)
+	if specData.Database == "postgres" {
+		prov, err = provisionAppDatabase(ctx, m.pool, m.cfg.DatabaseURL, specData.Subdomain)
 		if err != nil {
 			rollbackRow()
 			return App{}, fmt.Errorf("%w: provision database: %v", errOrchestration, err)
@@ -169,20 +273,20 @@ func (m *Manager) AttachRawOCI(ctx context.Context, actor Actor, in AttachRawOCI
 		}
 	}
 
-	if err := m.docker.PullImage(ctx, norm.Image); err != nil {
+	if err := m.docker.PullImage(ctx, specData.Image); err != nil {
 		rollbackAll()
 		return App{}, fmt.Errorf("%w: pull image: %v", errOrchestration, err)
 	}
 
-	containerEnv := buildContainerEnv(norm.Env, prov.DatabaseURL, m.cfg.CoreURL(), rawToken)
+	containerEnv := buildContainerEnv(specData.Env, prov.DatabaseURL, m.cfg.CoreURL(), rawToken)
 
 	spec := ContainerSpec{
-		Name:          "ollin-app-" + norm.Subdomain,
-		Image:         norm.Image,
+		Name:          "ollin-app-" + specData.Subdomain,
+		Image:         specData.Image,
 		HostPort:      hostPort,
-		ContainerPort: norm.ContainerPort,
+		ContainerPort: specData.ContainerPort,
 		Env:           formatEnvSlice(containerEnv),
-		Binds:         norm.Volumes,
+		Binds:         specData.Volumes,
 	}
 	containerID, err := m.docker.CreateContainer(ctx, spec)
 	if err != nil {
@@ -196,11 +300,7 @@ func (m *Manager) AttachRawOCI(ctx context.Context, actor Actor, in AttachRawOCI
 		return App{}, fmt.Errorf("%w: start container: %v", errOrchestration, err)
 	}
 
-	route := CaddyRoute{
-		ID:       caddyRouteID(norm.Subdomain),
-		Host:     m.cfg.AppHost(norm.Subdomain),
-		Upstream: fmt.Sprintf("127.0.0.1:%d", hostPort),
-	}
+	route := m.appRoute(specData.Subdomain, hostPort, specData.AuthMode)
 	if err := m.caddy.UpsertAppRoute(ctx, route); err != nil {
 		_ = m.docker.StopContainer(context.Background(), containerID)
 		_ = m.docker.RemoveContainer(context.Background(), containerID)
@@ -352,7 +452,7 @@ func (m *Manager) ReconcileRoutes(ctx context.Context) error {
 
 	var errs []error
 	for _, app := range appsList {
-		route := m.appRoute(app.Subdomain, app.HostPort)
+		route := m.appRoute(app.Subdomain, app.HostPort, app.AuthMode)
 		if err := m.caddy.UpsertAppRoute(ctx, route); err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", app.Subdomain, err))
 		}
@@ -563,7 +663,7 @@ func (m *Manager) recreateContainer(ctx context.Context, app App, env map[string
 	if startAfterCreate {
 		targetStatus = StatusRunning
 		if m.caddy != nil {
-			if err := m.caddy.UpsertAppRoute(ctx, m.appRoute(app.Subdomain, app.HostPort)); err != nil {
+			if err := m.caddy.UpsertAppRoute(ctx, m.appRoute(app.Subdomain, app.HostPort, app.AuthMode)); err != nil {
 				return App{}, fmt.Errorf("%w: sync caddy route: %v", errOrchestration, err)
 			}
 		}
@@ -608,7 +708,7 @@ func (m *Manager) transitionLifecycle(
 	}
 	if m.caddy != nil {
 		if targetStatus == StatusRunning {
-			if err := m.caddy.UpsertAppRoute(ctx, m.appRoute(app.Subdomain, app.HostPort)); err != nil {
+			if err := m.caddy.UpsertAppRoute(ctx, m.appRoute(app.Subdomain, app.HostPort, app.AuthMode)); err != nil {
 				return App{}, fmt.Errorf("%w: sync caddy route: %v", errOrchestration, err)
 			}
 		} else {
@@ -648,15 +748,19 @@ func (m *Manager) updateAppStatus(ctx context.Context, appID string, status Stat
 	return m.scanApp(row)
 }
 
-func (m *Manager) appRoute(subdomain string, hostPort int) CaddyRoute {
+func (m *Manager) appRoute(subdomain string, hostPort int, authMode AuthMode) CaddyRoute {
+	if authMode == "" {
+		authMode = AuthModeProxyOnly
+	}
 	return CaddyRoute{
 		ID:       caddyRouteID(subdomain),
 		Host:     m.cfg.AppHost(subdomain),
 		Upstream: fmt.Sprintf("127.0.0.1:%d", hostPort),
+		AuthMode: authMode,
 	}
 }
 
-func (m *Manager) insertPullingApp(ctx context.Context, in AttachRawOCIInput, tokenHash string) (string, int, error) {
+func (m *Manager) insertPullingApp(ctx context.Context, in attachSpec, tokenHash string) (string, int, error) {
 	tx, err := m.pool.Begin(ctx)
 	if err != nil {
 		return "", 0, err
@@ -685,16 +789,17 @@ func (m *Manager) insertPullingApp(ctx context.Context, in AttachRawOCIInput, to
 	var id string
 	err = tx.QueryRow(ctx, `
 		INSERT INTO installed_apps (
-			slug, subdomain, name, image, source_type, host_port, container_port,
-			auth_mode, env_config, volumes, app_token_hash, status
+			slug, subdomain, name, description, version, image, source_type, manifest_url,
+			host_port, container_port, healthcheck, auth_mode, env_config, volumes, app_token_hash, status
 		)
-		VALUES ($1, $2, $3, $4, 'oci', $5, $6, $7, $8, $9, $10, $11)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
 		RETURNING id::text
-	`, in.Subdomain, in.Subdomain, in.Name, in.Image, hostPort, in.ContainerPort, string(in.AuthMode), envJSON, volJSON, tokenHash, string(StatusPulling)).Scan(&id)
+	`, in.Slug, in.Subdomain, in.Name, in.Description, in.Version, in.Image, in.SourceType, in.ManifestURL,
+		hostPort, in.ContainerPort, in.Healthcheck, string(in.AuthMode), envJSON, volJSON, tokenHash, string(StatusPulling)).Scan(&id)
 	if err != nil {
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
-			return "", 0, fmt.Errorf("%w: subdomain %q is already attached", errConflict, in.Subdomain)
+			return "", 0, fmt.Errorf("%w: app %q or subdomain %q is already attached", errConflict, in.Slug, in.Subdomain)
 		}
 		return "", 0, err
 	}
@@ -784,12 +889,9 @@ func allocateHostPort(ctx context.Context, tx pgx.Tx) (int, error) {
 }
 
 func normalizeRawOCIInput(in AttachRawOCIInput) (AttachRawOCIInput, error) {
-	sub := strings.ToLower(strings.TrimSpace(in.Subdomain))
-	if !subdomainPattern.MatchString(sub) {
-		return AttachRawOCIInput{}, errors.New("subdomain must be lowercase alphanumeric or hyphens")
-	}
-	if reservedSlugs[sub] {
-		return AttachRawOCIInput{}, fmt.Errorf("subdomain %q is reserved", sub)
+	sub, err := validateSubdomainSlug(in.Subdomain, "subdomain")
+	if err != nil {
+		return AttachRawOCIInput{}, err
 	}
 
 	image := strings.TrimSpace(in.Image)
@@ -805,30 +907,21 @@ func normalizeRawOCIInput(in AttachRawOCIInput) (AttachRawOCIInput, error) {
 		name = sub
 	}
 
-	authMode := AuthMode(strings.TrimSpace(string(in.AuthMode)))
-	if authMode == "" {
-		authMode = AuthModeProxyOnly
-	}
-	if authMode != AuthModeProxyOnly && authMode != AuthModeHeaders {
-		return AttachRawOCIInput{}, errors.New("auth_mode must be proxy_only or headers")
+	authMode, err := normalizeAuthMode(in.AuthMode, AuthModeProxyOnly)
+	if err != nil {
+		return AttachRawOCIInput{}, err
 	}
 
-	dbType := strings.ToLower(strings.TrimSpace(in.Database))
-	if dbType == "none" {
-		dbType = ""
-	}
-	if dbType != "" && dbType != "postgres" {
-		return AttachRawOCIInput{}, errors.New("database must be postgres or empty")
+	dbType, err := normalizeDatabaseType(in.Database)
+	if err != nil {
+		return AttachRawOCIInput{}, err
 	}
 
 	env := normalizeEnv(in.Env)
 
-	volumes := make([]string, 0, len(in.Volumes))
-	for _, v := range in.Volumes {
-		trimmed := strings.TrimSpace(v)
-		if trimmed != "" {
-			volumes = append(volumes, trimmed)
-		}
+	volumes, err := normalizeVolumes(in.Volumes)
+	if err != nil {
+		return AttachRawOCIInput{}, err
 	}
 
 	return AttachRawOCIInput{
@@ -841,6 +934,54 @@ func normalizeRawOCIInput(in AttachRawOCIInput) (AttachRawOCIInput, error) {
 		Env:           env,
 		Volumes:       volumes,
 	}, nil
+}
+
+func validateSubdomainSlug(raw, field string) (string, error) {
+	val := strings.ToLower(strings.TrimSpace(raw))
+	if !subdomainPattern.MatchString(val) {
+		return "", fmt.Errorf("%s must be lowercase alphanumeric or hyphens", field)
+	}
+	if reservedSlugs[val] {
+		return "", fmt.Errorf("%s %q is reserved", field, val)
+	}
+	return val, nil
+}
+
+func normalizeAuthMode(raw, defaultMode AuthMode) (AuthMode, error) {
+	mode := AuthMode(strings.TrimSpace(string(raw)))
+	if mode == "" {
+		return defaultMode, nil
+	}
+	if mode != AuthModeProxyOnly && mode != AuthModeHeaders {
+		return "", errors.New("auth_mode must be proxy_only or headers")
+	}
+	return mode, nil
+}
+
+func normalizeDatabaseType(raw string) (string, error) {
+	dbType := strings.ToLower(strings.TrimSpace(raw))
+	if dbType == "none" {
+		dbType = ""
+	}
+	if dbType != "" && dbType != "postgres" {
+		return "", errors.New("database must be postgres or empty")
+	}
+	return dbType, nil
+}
+
+func normalizeVolumes(in []string) ([]string, error) {
+	volumes := make([]string, 0, len(in))
+	for _, v := range in {
+		trimmed := strings.TrimSpace(v)
+		if trimmed == "" {
+			continue
+		}
+		if !strings.Contains(trimmed, ":") {
+			return nil, fmt.Errorf("volume %q must be in source:target format", trimmed)
+		}
+		volumes = append(volumes, trimmed)
+	}
+	return volumes, nil
 }
 
 func normalizeEnv(in map[string]string) map[string]string {

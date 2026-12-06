@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"strconv"
+	"strings"
 )
 
 // Actor identifies the authenticated Member performing an App action.
@@ -19,31 +20,39 @@ type Actor struct {
 // AuthFunc extracts and authorizes the caller for an App endpoint.
 type AuthFunc func(w http.ResponseWriter, r *http.Request) (Actor, bool)
 
-// AdminAttachHandler handles POST /api/admin/apps.
+// AdminAttachHandler handles POST /api/admin/apps for both raw OCI images and Manifest/Catalog installs.
 func (m *Manager) AdminAttachHandler(requireAdmin AuthFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		actor, ok := requireAdmin(w, r)
 		if !ok {
 			return
 		}
-		var in AttachRawOCIInput
+		var in struct {
+			AttachRawOCIInput
+			ManifestURL string `json:"manifest_url"`
+			SourceType  string `json:"source_type"`
+		}
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&in); err != nil {
 			writeJSONError(w, http.StatusBadRequest, "invalid JSON body")
 			return
 		}
 
-		app, err := m.AttachRawOCI(r.Context(), actor, in)
+		var (
+			app App
+			err error
+		)
+		if strings.TrimSpace(in.ManifestURL) != "" {
+			app, err = m.AttachFromManifest(r.Context(), actor, AttachManifestInput{
+				ManifestURL: in.ManifestURL,
+				SourceType:  in.SourceType,
+				Subdomain:   in.Subdomain,
+				Env:         in.Env,
+			})
+		} else {
+			app, err = m.AttachRawOCI(r.Context(), actor, in.AttachRawOCIInput)
+		}
 		if err != nil {
-			switch {
-			case errors.Is(err, errValidation):
-				writeJSONError(w, http.StatusBadRequest, err.Error())
-			case errors.Is(err, errConflict):
-				writeJSONError(w, http.StatusConflict, err.Error())
-			case errors.Is(err, errOrchestration):
-				writeJSONError(w, http.StatusBadGateway, err.Error())
-			default:
-				writeJSONError(w, http.StatusInternalServerError, "failed to attach app")
-			}
+			writeAppError(w, err, "failed to attach app")
 			return
 		}
 		writeJSON(w, http.StatusCreated, map[string]any{"app": app})
@@ -225,6 +234,46 @@ func writeAppError(w http.ResponseWriter, err error, fallbackMsg string) {
 		writeJSONError(w, http.StatusBadGateway, err.Error())
 	default:
 		writeJSONError(w, http.StatusInternalServerError, fallbackMsg)
+	}
+}
+
+// AdminCatalogHandler handles GET /api/admin/catalog.
+func (m *Manager) AdminCatalogHandler(requireAdmin AuthFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if _, ok := requireAdmin(w, r); !ok {
+			return
+		}
+		entries, err := m.LoadCatalog(r.Context())
+		if err != nil {
+			writeJSONError(w, http.StatusBadGateway, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"entries": entries})
+	}
+}
+
+// AdminManifestPreviewHandler handles POST /api/admin/apps/manifest/preview.
+func (m *Manager) AdminManifestPreviewHandler(requireAdmin AuthFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if _, ok := requireAdmin(w, r); !ok {
+			return
+		}
+		var body struct {
+			URL string `json:"url"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&body); err != nil {
+			writeJSONError(w, http.StatusBadRequest, "invalid JSON body")
+			return
+		}
+		manifest, resolvedURL, err := m.ResolveAndFetchManifest(r.Context(), body.URL)
+		if err != nil {
+			writeAppError(w, err, "failed to preview manifest")
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"manifest":     manifest,
+			"resolved_url": resolvedURL,
+		})
 	}
 }
 

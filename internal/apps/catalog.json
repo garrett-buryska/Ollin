@@ -1,0 +1,22 @@
+{
+  "entries": [
+    {
+      "slug": "notes",
+      "name": "Ollin Notes",
+      "description": "Private and Household-shared Markdown notes.",
+      "version": "0.1.0",
+      "image": "ghcr.io/garrett-buryska/ollin-notes:latest",
+      "manifest_url": "https://github.com/garrett-buryska/ollin-notes",
+      "category": "Productivity"
+    },
+    {
+      "slug": "calendar",
+      "name": "Ollin Calendar",
+      "description": "Household and personal event calendar with recurring schedules.",
+      "version": "0.1.0",
+      "image": "ghcr.io/garrett-buryska/ollin-calendar:latest",
+      "manifest_url": "https://github.com/garrett-buryska/ollin-calendar",
+      "category": "Productivity"
+    }
+  ]
+}

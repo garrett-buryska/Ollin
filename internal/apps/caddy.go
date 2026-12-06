@@ -15,6 +15,7 @@ type CaddyRoute struct {
 	ID       string
 	Host     string
 	Upstream string
+	AuthMode AuthMode
 }
 
 // CaddyClient abstracts host Caddy Admin API route management.
@@ -113,6 +114,26 @@ func (c *HTTPCaddyClient) RemoveAppRoute(ctx context.Context, routeID string) er
 }
 
 func buildCaddyRouteJSON(route CaddyRoute, ollinUpstream string) map[string]any {
+	okRoutes := []map[string]any{}
+	if route.AuthMode != AuthModeProxyOnly {
+		okRoutes = []map[string]any{
+			{
+				"handle": []map[string]any{
+					{
+						"handler": "headers",
+						"request": map[string]any{
+							"set": map[string][]string{
+								"X-Ollin-Member-ID": {"{http.reverse_proxy.header.X-Ollin-Member-ID}"},
+								"X-Ollin-Username":  {"{http.reverse_proxy.header.X-Ollin-Username}"},
+								"X-Ollin-Role":      {"{http.reverse_proxy.header.X-Ollin-Role}"},
+							},
+						},
+					},
+				},
+			},
+		}
+	}
+
 	return map[string]any{
 		"@id":      route.ID,
 		"terminal": true,
@@ -141,23 +162,8 @@ func buildCaddyRouteJSON(route CaddyRoute, ollinUpstream string) map[string]any 
 				},
 				"handle_response": []map[string]any{
 					{
-						"match": map[string]any{"status_code": []int{2}},
-						"routes": []map[string]any{
-							{
-								"handle": []map[string]any{
-									{
-										"handler": "headers",
-										"request": map[string]any{
-											"set": map[string][]string{
-												"X-Ollin-Member-ID": {"{http.reverse_proxy.header.X-Ollin-Member-ID}"},
-												"X-Ollin-Username":  {"{http.reverse_proxy.header.X-Ollin-Username}"},
-												"X-Ollin-Role":      {"{http.reverse_proxy.header.X-Ollin-Role}"},
-											},
-										},
-									},
-								},
-							},
-						},
+						"match":  map[string]any{"status_code": []int{2}},
+						"routes": okRoutes,
 					},
 				},
 			},

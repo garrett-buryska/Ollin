@@ -349,4 +349,127 @@ describe("Apps Admin & Member Launcher", () => {
     await user.click(screen.getByRole("button", { name: /reconcile routes/i }));
     expect(await screen.findByText(/routes reconciled/i)).toBeInTheDocument();
   });
+
+  it("allows browsing the Catalog, previewing an ollin-app.json manifest with dynamic env & subdomain, and installing", async () => {
+    const installedNotes = {
+      id: "app-notes",
+      slug: "notes",
+      subdomain: "my-notes",
+      name: "Ollin Notes",
+      version: "1.0.0",
+      image: "ghcr.io/garrett-buryska/ollin-notes:1.0.0",
+      source_type: "catalog",
+      host_port: 8082,
+      container_port: 3000,
+      database_name: "ollin_app_my-notes",
+      auth_mode: "headers",
+      status: "running",
+      url: "https://my-notes.example.com",
+    };
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url === "/api/auth/me") {
+        return new Response(
+          JSON.stringify({
+            member: { id: "m-1", username: "admin", role: "admin" },
+            status: "authenticated",
+          }),
+          { status: 200 },
+        );
+      }
+      if (url === "/api/apps") {
+        return new Response(JSON.stringify({ apps: [] }), { status: 200 });
+      }
+      if (url === "/api/admin/apps" && (!init?.method || init.method === "GET")) {
+        return new Response(JSON.stringify({ apps: [] }), { status: 200 });
+      }
+      if (url === "/api/admin/catalog") {
+        return new Response(
+          JSON.stringify({
+            entries: [
+              {
+                slug: "notes",
+                name: "Ollin Notes",
+                description: "Household Markdown notes",
+                version: "1.0.0",
+                manifest_url: "https://github.com/garrett-buryska/ollin-notes",
+                category: "Productivity",
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url === "/api/admin/apps/manifest/preview" && init?.method === "POST") {
+        return new Response(
+          JSON.stringify({
+            resolved_url: "https://raw.githubusercontent.com/garrett-buryska/ollin-notes/main/ollin-app.json",
+            manifest: {
+              slug: "notes",
+              name: "Ollin Notes",
+              description: "Household Markdown notes",
+              version: "1.0.0",
+              image: "ghcr.io/garrett-buryska/ollin-notes:1.0.0",
+              port: 3000,
+              healthcheck: "/healthz",
+              database: "postgres",
+              auth_mode: "headers",
+              volumes: ["notes-data:/data"],
+              env: {
+                NOTES_TITLE: { description: "Display title", default: "Family Notes" },
+                NOTES_SECRET: { description: "Signing secret", required: true, secret: true },
+              },
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      if (url === "/api/admin/apps" && init?.method === "POST") {
+        return new Response(JSON.stringify({ app: installedNotes }), { status: 201 });
+      }
+      return new Response(JSON.stringify({ error: "not found" }), { status: 404 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.click(await screen.findByRole("button", { name: /^apps$/i }));
+
+    expect(await screen.findByText("Ollin Notes")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /configure & install/i }));
+
+    const subdomainInput = await screen.findByLabelText(/manifest subdomain/i);
+    expect(subdomainInput).toHaveValue("notes");
+    await user.clear(subdomainInput);
+    await user.type(subdomainInput, "my-notes");
+
+    const titleInput = screen.getByLabelText(/NOTES_TITLE/i);
+    expect(titleInput).toHaveValue("Family Notes");
+
+    const secretInput = screen.getByLabelText(/NOTES_SECRET/i);
+    expect(secretInput).toHaveAttribute("type", "password");
+    await user.type(secretInput, "secret123");
+
+    await user.click(screen.getByRole("button", { name: /install app/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText(/my-notes\.example\.com/i)).toBeInTheDocument();
+    });
+
+    const postCall = fetchMock.mock.calls.find(
+      ([url, init]) => url === "/api/admin/apps" && init?.method === "POST",
+    );
+    expect(postCall).toBeDefined();
+    expect(JSON.parse(String(postCall?.[1]?.body))).toEqual({
+      manifest_url: "https://raw.githubusercontent.com/garrett-buryska/ollin-notes/main/ollin-app.json",
+      source_type: "catalog",
+      subdomain: "my-notes",
+      env: {
+        NOTES_TITLE: "Family Notes",
+        NOTES_SECRET: "secret123",
+      },
+    });
+  });
 });

@@ -26,6 +26,38 @@ type LiveStatus = {
   started_at?: string;
 };
 
+type CatalogEntry = {
+  slug: string;
+  name: string;
+  description?: string;
+  version?: string;
+  image?: string;
+  manifest_url: string;
+  category?: string;
+  icon?: string;
+};
+
+type ManifestEnvVar = {
+  description?: string;
+  required?: boolean;
+  secret?: boolean;
+  default?: string;
+};
+
+type AppManifest = {
+  slug: string;
+  name: string;
+  description?: string;
+  version: string;
+  image: string;
+  port: number;
+  healthcheck?: string;
+  database?: string;
+  auth_mode?: string;
+  volumes?: string[];
+  env?: Record<string, ManifestEnvVar>;
+};
+
 function parseEnvText(text: string): Record<string, string> {
   const env: Record<string, string> = {};
   for (const line of text.split("\n")) {
@@ -75,15 +107,32 @@ export function AppsAdmin({ onBack }: AppsAdminProps) {
   const [logsLoading, setLogsLoading] = useState(false);
   const [reconciling, setReconciling] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  const [catalog, setCatalog] = useState<CatalogEntry[]>([]);
+  const [manifestUrlInput, setManifestUrlInput] = useState("");
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [previewError, setPreviewError] = useState<string | null>(null);
+  const [previewManifest, setPreviewManifest] = useState<AppManifest | null>(null);
+  const [previewResolvedUrl, setPreviewResolvedUrl] = useState("");
+  const [previewSourceType, setPreviewSourceType] = useState<"catalog" | "manifest">("manifest");
+  const [manifestSubdomain, setManifestSubdomain] = useState("");
+  const [manifestEnv, setManifestEnv] = useState<Record<string, string>>({});
+  const [installingManifest, setInstallingManifest] = useState(false);
 
   useEffect(() => {
     let active = true;
-    fetch("/api/admin/apps", { credentials: "same-origin" })
-      .then(async (res) => {
+    Promise.all([
+      fetch("/api/admin/apps", { credentials: "same-origin" }),
+      fetch("/api/admin/catalog", { credentials: "same-origin" }),
+    ])
+      .then(async ([appsRes, catalogRes]) => {
         if (!active) return;
-        if (res.ok) {
-          const data = (await res.json()) as { apps: AttachedApp[] };
+        if (appsRes.ok) {
+          const data = (await appsRes.json()) as { apps: AttachedApp[] };
           setApps(data.apps ?? []);
+        }
+        if (catalogRes.ok) {
+          const catData = (await catalogRes.json()) as { entries: CatalogEntry[] };
+          setCatalog(catData.entries ?? []);
         }
       })
       .catch(() => {
@@ -96,6 +145,83 @@ export function AppsAdmin({ onBack }: AppsAdminProps) {
       active = false;
     };
   }, []);
+
+  async function previewManifestFromUrl(url: string, sourceType: "catalog" | "manifest") {
+    setPreviewError(null);
+    setError(null);
+    setPreviewLoading(true);
+    try {
+      const res = await fetch("/api/admin/apps/manifest/preview", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ url: url.trim() }),
+      });
+      const body = (await res.json().catch(() => ({}))) as {
+        manifest?: AppManifest;
+        resolved_url?: string;
+        error?: string;
+      };
+      if (!res.ok || !body.manifest) {
+        setPreviewError(body.error ?? "Failed to preview App Manifest");
+        return;
+      }
+      const initialEnv: Record<string, string> = {};
+      for (const [key, spec] of Object.entries(body.manifest.env ?? {})) {
+        initialEnv[key] = spec.default ?? "";
+      }
+      setPreviewManifest(body.manifest);
+      setPreviewResolvedUrl(body.resolved_url ?? url.trim());
+      setPreviewSourceType(sourceType);
+      setManifestSubdomain(body.manifest.slug);
+      setManifestEnv(initialEnv);
+    } catch {
+      setPreviewError("Unable to reach server");
+    } finally {
+      setPreviewLoading(false);
+    }
+  }
+
+  async function handleManifestPreviewSubmit(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    await previewManifestFromUrl(manifestUrlInput, "manifest");
+  }
+
+  async function handleInstallManifest(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    if (!previewManifest) return;
+    setPreviewError(null);
+    setInstallingManifest(true);
+    try {
+      const res = await fetch("/api/admin/apps", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          manifest_url: previewResolvedUrl,
+          source_type: previewSourceType,
+          subdomain: manifestSubdomain.trim(),
+          env: manifestEnv,
+        }),
+      });
+      const body = (await res.json().catch(() => ({}))) as { app?: AttachedApp; error?: string };
+      if (!res.ok || !body.app) {
+        setPreviewError(body.error ?? "Failed to install App");
+        return;
+      }
+      setApps((prev) => [...prev, body.app!]);
+      setPreviewManifest(null);
+      setPreviewResolvedUrl("");
+      setManifestUrlInput("");
+      setManifestSubdomain("");
+      setManifestEnv({});
+      setNotice(`${body.app.name} installed at ${body.app.url}`);
+    } catch {
+      setPreviewError("Unable to reach server");
+    } finally {
+      setInstallingManifest(false);
+    }
+  }
 
   async function handleAttach(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -300,6 +426,165 @@ export function AppsAdmin({ onBack }: AppsAdminProps) {
           Back to Home
         </button>
       </div>
+
+      <section className="rounded-2xl border border-stone-200 bg-white p-6 shadow-sm">
+        <h2 className="text-lg font-medium text-stone-900">Official Catalog</h2>
+        <p className="mt-1 text-sm text-stone-600">
+          One-click install curated Household Apps from the official Catalog.
+        </p>
+        {catalog.length === 0 ? (
+          <p className="mt-3 text-sm text-stone-500">No catalog entries available.</p>
+        ) : (
+          <div className="mt-4 grid gap-4 sm:grid-cols-2">
+            {catalog.map((entry) => (
+              <div
+                key={entry.slug}
+                className="flex flex-col justify-between rounded-xl border border-stone-200 bg-stone-50/50 p-4"
+              >
+                <div>
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="font-medium text-stone-900">{entry.name}</h3>
+                    {entry.version && (
+                      <span className="rounded-full bg-stone-200 px-2 py-0.5 text-xs font-medium text-stone-700">
+                        v{entry.version}
+                      </span>
+                    )}
+                  </div>
+                  {entry.description && (
+                    <p className="mt-1 text-xs text-stone-600">{entry.description}</p>
+                  )}
+                </div>
+                <div className="mt-4">
+                  <button
+                    type="button"
+                    disabled={previewLoading}
+                    onClick={() => void previewManifestFromUrl(entry.manifest_url, "catalog")}
+                    className="rounded-lg bg-stone-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-stone-800 disabled:opacity-50"
+                  >
+                    Configure &amp; Install
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+
+      <section className="rounded-2xl border border-stone-200 bg-white p-6 shadow-sm">
+        <h2 className="text-lg font-medium text-stone-900">Install from App Manifest (ollin-app.json)</h2>
+        <p className="mt-1 text-sm text-stone-600">
+          Paste a direct <code className="font-mono text-xs">ollin-app.json</code> URL or a GitHub repository URL.
+        </p>
+        <form onSubmit={handleManifestPreviewSubmit} className="mt-4 flex flex-wrap gap-3">
+          <label htmlFor="manifest-url" className="sr-only">
+            Manifest URL
+          </label>
+          <input
+            id="manifest-url"
+            type="url"
+            required
+            value={manifestUrlInput}
+            onChange={(e) => setManifestUrlInput(e.target.value)}
+            placeholder="https://github.com/owner/repo or https://.../ollin-app.json"
+            className="min-w-64 flex-1 rounded-lg border border-stone-300 px-3 py-2 text-sm text-stone-900 focus:border-stone-900 focus:outline-none"
+          />
+          <button
+            type="submit"
+            disabled={previewLoading}
+            className="rounded-lg border border-stone-300 bg-white px-4 py-2 text-sm font-medium text-stone-800 hover:bg-stone-100 disabled:opacity-50"
+          >
+            {previewLoading ? "Loading..." : "Preview Manifest"}
+          </button>
+        </form>
+
+        {previewError && (
+          <p role="alert" className="mt-3 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">
+            {previewError}
+          </p>
+        )}
+
+        {previewManifest && (
+          <form onSubmit={handleInstallManifest} className="mt-5 space-y-4 rounded-xl border border-stone-200 bg-stone-50 p-4">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <h3 className="text-base font-semibold text-stone-900">
+                  {previewManifest.name}{" "}
+                  <span className="text-xs font-normal text-stone-500">v{previewManifest.version}</span>
+                </h3>
+                {previewManifest.description && (
+                  <p className="mt-0.5 text-xs text-stone-600">{previewManifest.description}</p>
+                )}
+                <p className="mt-1 font-mono text-xs text-stone-500">
+                  {previewManifest.image} · port {previewManifest.port} · auth: {previewManifest.auth_mode ?? "headers"}
+                  {previewManifest.database ? ` · db: ${previewManifest.database}` : ""}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPreviewManifest(null)}
+                className="rounded-lg border border-stone-300 px-2.5 py-1 text-xs font-medium text-stone-600 hover:bg-stone-100"
+              >
+                Cancel
+              </button>
+            </div>
+
+            <div>
+              <label htmlFor="manifest-subdomain" className="block text-sm font-medium text-stone-700">
+                Manifest Subdomain
+              </label>
+              <input
+                id="manifest-subdomain"
+                type="text"
+                required
+                value={manifestSubdomain}
+                onChange={(e) => setManifestSubdomain(e.target.value)}
+                className="mt-1 block w-full max-w-sm rounded-lg border border-stone-300 bg-white px-3 py-2 text-sm text-stone-900 focus:border-stone-900 focus:outline-none"
+              />
+            </div>
+
+            {previewManifest.env && Object.keys(previewManifest.env).length > 0 && (
+              <div className="space-y-3">
+                <h4 className="text-sm font-medium text-stone-800">Environment Configuration</h4>
+                <div className="grid gap-3 sm:grid-cols-2">
+                  {Object.entries(previewManifest.env)
+                    .sort(([a], [b]) => a.localeCompare(b))
+                    .map(([key, spec]) => (
+                      <div key={key}>
+                        <label htmlFor={`manifest-env-${key}`} className="block font-mono text-xs font-medium text-stone-700">
+                          {key}
+                          {spec.required && <span className="ml-1 text-red-600">*</span>}
+                        </label>
+                        {spec.description && (
+                          <p className="text-xs text-stone-500">{spec.description}</p>
+                        )}
+                        <input
+                          id={`manifest-env-${key}`}
+                          type={spec.secret ? "password" : "text"}
+                          required={Boolean(spec.required)}
+                          value={manifestEnv[key] ?? ""}
+                          onChange={(e) =>
+                            setManifestEnv((prev) => ({ ...prev, [key]: e.target.value }))
+                          }
+                          className="mt-1 block w-full rounded-lg border border-stone-300 bg-white px-3 py-1.5 text-sm text-stone-900 focus:border-stone-900 focus:outline-none"
+                        />
+                      </div>
+                    ))}
+                </div>
+              </div>
+            )}
+
+            <div>
+              <button
+                type="submit"
+                disabled={installingManifest}
+                className="rounded-lg bg-stone-900 px-4 py-2 text-sm font-medium text-white hover:bg-stone-800 disabled:opacity-50"
+              >
+                {installingManifest ? "Installing..." : "Install App"}
+              </button>
+            </div>
+          </form>
+        )}
+      </section>
 
       <section className="rounded-2xl border border-stone-200 bg-white p-6 shadow-sm">
         <h2 className="text-lg font-medium text-stone-900">Attach Raw OCI App</h2>

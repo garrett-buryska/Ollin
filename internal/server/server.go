@@ -87,6 +87,8 @@ func NewWithDeps(pool *pgxpool.Pool, cfg config.Config, deps Deps) http.Handler 
 		return actor, true
 	}
 	mux.HandleFunc("GET /api/apps", appsMgr.LauncherListHandler(requireAuth))
+	mux.HandleFunc("GET /api/admin/catalog", appsMgr.AdminCatalogHandler(requireAdmin))
+	mux.HandleFunc("POST /api/admin/apps/manifest/preview", appsMgr.AdminManifestPreviewHandler(requireAdmin))
 	mux.HandleFunc("GET /api/admin/apps", appsMgr.AdminListHandler(requireAdmin))
 	mux.HandleFunc("POST /api/admin/apps", appsMgr.AdminAttachHandler(requireAdmin))
 	mux.HandleFunc("DELETE /api/admin/apps/{id}", appsMgr.AdminDetachHandler(requireAdmin))
