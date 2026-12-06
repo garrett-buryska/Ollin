@@ -3,19 +3,13 @@
 # Using http:// on a localhost port keeps TLS termination at Cloudflare's edge
 # while preserving Host and X-Forwarded-* headers.
 
-{
-	# Trust headers (such as X-Forwarded-Proto: https) from local cloudflared.
-	servers {
-		trusted_proxies static 127.0.0.1 ::1
-	}
-}
-
 # Reusable snippet for protecting modular or third-party subdomain apps with Ollin SSO.
 # Unauthenticated browser requests are redirected to ollin.<DOMAIN>/login?redirect=...;
 # unauthenticated API/XHR requests receive 401 Unauthorized.
 (ollin_forward_auth) {
 	forward_auth 127.0.0.1:8080 {
 		uri /api/auth/verify
+		header_up X-Forwarded-Proto {http.request.header.X-Forwarded-Proto}
 		copy_headers X-Ollin-Member-ID X-Ollin-Username X-Ollin-Role
 	}
 }
