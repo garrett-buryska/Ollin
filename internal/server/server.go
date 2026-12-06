@@ -1,0 +1,56 @@
+package server
+
+import (
+	"io/fs"
+	"net/http"
+	"strings"
+
+	"github.com/garrett-buryska/ollin/internal/auth"
+	"github.com/garrett-buryska/ollin/internal/config"
+	"github.com/garrett-buryska/ollin/web"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+// New builds the root HTTP handler for Ollin, wiring API routes and the embedded SPA.
+func New(pool *pgxpool.Pool, cfg config.Config) http.Handler {
+	mux := http.NewServeMux()
+	authHandler := auth.NewHandler(pool, cfg)
+
+	mux.HandleFunc("POST /api/auth/login", authHandler.Login)
+	mux.HandleFunc("POST /api/auth/logout", authHandler.Logout)
+	mux.HandleFunc("GET /api/auth/me", authHandler.Me)
+	mux.Handle("/", spaHandler())
+
+	return mux
+}
+
+func spaHandler() http.Handler {
+	distFS, err := fs.Sub(web.DistFS, "dist")
+	if err != nil {
+		panic(err)
+	}
+	fileServer := http.FileServer(http.FS(distFS))
+
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/") {
+			http.NotFound(w, r)
+			return
+		}
+
+		cleanPath := strings.TrimPrefix(r.URL.Path, "/")
+		if cleanPath == "" {
+			cleanPath = "index.html"
+		}
+
+		if f, err := distFS.Open(cleanPath); err == nil {
+			_ = f.Close()
+			fileServer.ServeHTTP(w, r)
+			return
+		}
+
+		// SPA fallback to index.html for client-side routes.
+		r2 := r.Clone(r.Context())
+		r2.URL.Path = "/"
+		fileServer.ServeHTTP(w, r2)
+	})
+}

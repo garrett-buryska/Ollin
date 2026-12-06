@@ -1,0 +1,189 @@
+import { FormEvent, useEffect, useState } from "react";
+
+interface Member {
+  id: string;
+  username: string;
+  role: "admin" | "member";
+}
+
+export default function App() {
+  const [member, setMember] = useState<Member | null>(null);
+  const [checkingSession, setCheckingSession] = useState(true);
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    fetch("/api/auth/me", { credentials: "same-origin" })
+      .then(async (res) => {
+        if (!active) return;
+        if (res.ok) {
+          const data = (await res.json()) as { member: Member };
+          setMember(data.member);
+        }
+      })
+      .catch(() => {
+        // Network error leaves member null so login form is shown.
+      })
+      .finally(() => {
+        if (active) setCheckingSession(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  async function handleLogin(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    setError(null);
+    setSubmitting(true);
+    try {
+      const res = await fetch("/api/auth/login", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ username, password }),
+      });
+      if (!res.ok) {
+        const body = (await res.json().catch(() => ({}))) as { error?: string };
+        setError(body.error ?? "Sign in failed");
+        return;
+      }
+      const data = (await res.json()) as { member: Member };
+      setMember(data.member);
+      setPassword("");
+    } catch {
+      setError("Unable to reach server");
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function handleLogout() {
+    await fetch("/api/auth/logout", {
+      method: "POST",
+      credentials: "same-origin",
+    });
+    setMember(null);
+    setUsername("");
+    setPassword("");
+  }
+
+  if (checkingSession) {
+    return (
+      <main className="flex min-h-screen items-center justify-center bg-stone-50 text-stone-600">
+        <p className="text-sm">Loading Ollin…</p>
+      </main>
+    );
+  }
+
+  if (!member) {
+    return (
+      <main className="flex min-h-screen items-center justify-center bg-stone-50 px-4">
+        <section className="w-full max-w-sm rounded-2xl border border-stone-200 bg-white p-8 shadow-sm">
+          <h1 className="text-2xl font-semibold tracking-tight text-stone-900">Ollin</h1>
+          <p className="mt-1 text-sm text-stone-600">Sign in to your Household homeserver</p>
+
+          <form onSubmit={handleLogin} className="mt-6 space-y-4">
+            <div>
+              <label htmlFor="username" className="block text-sm font-medium text-stone-700">
+                Username
+              </label>
+              <input
+                id="username"
+                name="username"
+                type="text"
+                autoComplete="username"
+                required
+                value={username}
+                onChange={(e) => setUsername(e.target.value)}
+                className="mt-1 block w-full rounded-lg border border-stone-300 px-3 py-2 text-sm text-stone-900 focus:border-stone-900 focus:outline-none"
+              />
+            </div>
+
+            <div>
+              <label htmlFor="password" className="block text-sm font-medium text-stone-700">
+                Password
+              </label>
+              <input
+                id="password"
+                name="password"
+                type="password"
+                autoComplete="current-password"
+                required
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                className="mt-1 block w-full rounded-lg border border-stone-300 px-3 py-2 text-sm text-stone-900 focus:border-stone-900 focus:outline-none"
+              />
+            </div>
+
+            {error && (
+              <p role="alert" className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">
+                {error}
+              </p>
+            )}
+
+            <button
+              type="submit"
+              disabled={submitting}
+              className="w-full rounded-lg bg-stone-900 px-4 py-2 text-sm font-medium text-white hover:bg-stone-800 disabled:opacity-50"
+            >
+              {submitting ? "Signing in…" : "Sign in"}
+            </button>
+          </form>
+        </section>
+      </main>
+    );
+  }
+
+  return (
+    <div className="min-h-screen bg-stone-50 text-stone-900">
+      <header className="border-b border-stone-200 bg-white">
+        <div className="mx-auto flex max-w-5xl items-center justify-between px-6 py-4">
+          <div className="flex items-center gap-3">
+            <span className="text-lg font-semibold tracking-tight">Ollin</span>
+            <span className="rounded-full bg-stone-100 px-2.5 py-0.5 text-xs font-medium text-stone-700">
+              Household
+            </span>
+          </div>
+          <div className="flex items-center gap-4">
+            <span className="text-sm text-stone-600">
+              {member.username} ({member.role})
+            </span>
+            <button
+              type="button"
+              onClick={handleLogout}
+              className="rounded-lg border border-stone-300 px-3 py-1.5 text-sm font-medium text-stone-700 hover:bg-stone-100"
+            >
+              Sign out
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <main className="mx-auto max-w-5xl px-6 py-10">
+        <h1 className="text-2xl font-semibold tracking-tight">Welcome, {member.username}</h1>
+        <p className="mt-2 text-sm text-stone-600">
+          Your Household homeserver is ready. Notes, Calendar, and Member settings will appear here.
+        </p>
+
+        <div className="mt-8 grid gap-4 sm:grid-cols-3">
+          <div className="rounded-xl border border-stone-200 bg-white p-5">
+            <h2 className="font-medium text-stone-900">Notes</h2>
+            <p className="mt-1 text-sm text-stone-500">Private and Household Markdown notes.</p>
+          </div>
+          <div className="rounded-xl border border-stone-200 bg-white p-5">
+            <h2 className="font-medium text-stone-900">Calendar</h2>
+            <p className="mt-1 text-sm text-stone-500">Shared Household events and schedules.</p>
+          </div>
+          <div className="rounded-xl border border-stone-200 bg-white p-5">
+            <h2 className="font-medium text-stone-900">Security</h2>
+            <p className="mt-1 text-sm text-stone-500">Manage Passkeys, 2FA, and Invites.</p>
+          </div>
+        </div>
+      </main>
+    </div>
+  );
+}

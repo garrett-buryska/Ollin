@@ -1,0 +1,16 @@
+# Binaries and build outputs
+/bin/
+/ollin
+/web/dist/
+!/web/dist/.gitkeep
+
+# Dependencies
+/web/node_modules/
+
+# Environment
+.env
+.env.local
+
+# OS / Editor
+.DS_Store
+*.swp
