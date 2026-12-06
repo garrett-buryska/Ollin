@@ -60,9 +60,9 @@ func (v *virtualAuthenticator) makeAttestation(t *testing.T, challengeB64 string
 	}
 
 	coseKey, err := cbor.Marshal(map[int]any{
-		1:  2, // kty: EC2
+		1:  2,  // kty: EC2
 		3:  -7, // alg: ES256
-		-1: 1, // crv: P-256
+		-1: 1,  // crv: P-256
 		-2: pad32(v.privateKey.PublicKey.X.Bytes()),
 		-3: pad32(v.privateKey.PublicKey.Y.Bytes()),
 	})

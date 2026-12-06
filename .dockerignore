@@ -1,0 +1,12 @@
+.git
+.github
+.agents
+bin/
+docs/
+web/node_modules/
+web/dist/
+.env
+.env.local
+.DS_Store
+*.swp
+*.tsbuildinfo
