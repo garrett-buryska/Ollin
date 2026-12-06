@@ -12,21 +12,12 @@ import (
 
 	"github.com/garrett-buryska/ollin/internal/config"
 	"github.com/garrett-buryska/ollin/internal/db"
+	"github.com/garrett-buryska/ollin/internal/notes"
 	"github.com/garrett-buryska/ollin/internal/server"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/pquerna/otp/totp"
 	"golang.org/x/crypto/bcrypt"
 )
-
-type notePayload struct {
-	ID         string    `json:"id"`
-	OwnerID    string    `json:"owner_id"`
-	Title      string    `json:"title"`
-	Body       string    `json:"body"`
-	Visibility string    `json:"visibility"`
-	CreatedAt  time.Time `json:"created_at"`
-	UpdatedAt  time.Time `json:"updated_at"`
-}
 
 func setupNotesTestApp(t *testing.T) (http.Handler, *pgxpool.Pool) {
 	t.Helper()
@@ -102,7 +93,7 @@ func TestNotesRequireAuthenticationAndCreateListPrivateNote(t *testing.T) {
 	}
 
 	var createResp struct {
-		Note notePayload `json:"note"`
+		Note notes.Note `json:"note"`
 	}
 	if err := json.Unmarshal(createRec.Body.Bytes(), &createResp); err != nil {
 		t.Fatalf("decode create response: %v", err)
@@ -130,7 +121,7 @@ func TestNotesRequireAuthenticationAndCreateListPrivateNote(t *testing.T) {
 	}
 
 	var listResp struct {
-		Notes []notePayload `json:"notes"`
+		Notes []notes.Note `json:"notes"`
 	}
 	if err := json.Unmarshal(listRec.Body.Bytes(), &listResp); err != nil {
 		t.Fatalf("decode list response: %v", err)
@@ -206,7 +197,7 @@ func TestNotesGetUpdateDeleteAndOwnerIsolation(t *testing.T) {
 		t.Fatalf("expected 201, got %d: %s", createRec.Code, createRec.Body.String())
 	}
 	var created struct {
-		Note notePayload `json:"note"`
+		Note notes.Note `json:"note"`
 	}
 	if err := json.Unmarshal(createRec.Body.Bytes(), &created); err != nil {
 		t.Fatalf("decode created: %v", err)
@@ -236,7 +227,7 @@ func TestNotesGetUpdateDeleteAndOwnerIsolation(t *testing.T) {
 		t.Fatalf("expected 200 on PUT note, got %d: %s", putRec.Code, putRec.Body.String())
 	}
 	var updated struct {
-		Note notePayload `json:"note"`
+		Note notes.Note `json:"note"`
 	}
 	if err := json.Unmarshal(putRec.Body.Bytes(), &updated); err != nil {
 		t.Fatalf("decode updated: %v", err)
@@ -254,7 +245,7 @@ func TestNotesGetUpdateDeleteAndOwnerIsolation(t *testing.T) {
 		t.Fatalf("expected 200 on bob list, got %d", bobListRec.Code)
 	}
 	var bobList struct {
-		Notes []notePayload `json:"notes"`
+		Notes []notes.Note `json:"notes"`
 	}
 	_ = json.Unmarshal(bobListRec.Body.Bytes(), &bobList)
 	if len(bobList.Notes) != 0 {

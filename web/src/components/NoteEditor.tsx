@@ -79,6 +79,68 @@ export function NoteEditor({ value, onChange }: NoteEditorProps) {
   const btnActive =
     "border-stone-900 bg-stone-900 text-white";
 
+  const formattingButtons: Array<{
+    label: string;
+    display: string;
+    active: boolean;
+    extraClass?: string;
+    separatorBefore?: boolean;
+    onClick: () => void;
+  }> = [
+    {
+      label: "Bold",
+      display: "B",
+      extraClass: "font-bold",
+      active: editor.isActive("bold"),
+      onClick: () => editor.chain().focus().toggleBold().run(),
+    },
+    {
+      label: "Italic",
+      display: "I",
+      extraClass: "italic",
+      active: editor.isActive("italic"),
+      onClick: () => editor.chain().focus().toggleItalic().run(),
+    },
+    {
+      label: "Heading 1",
+      display: "H1",
+      separatorBefore: true,
+      active: editor.isActive("heading", { level: 1 }),
+      onClick: () => editor.chain().focus().toggleHeading({ level: 1 }).run(),
+    },
+    {
+      label: "Heading 2",
+      display: "H2",
+      active: editor.isActive("heading", { level: 2 }),
+      onClick: () => editor.chain().focus().toggleHeading({ level: 2 }).run(),
+    },
+    {
+      label: "Heading 3",
+      display: "H3",
+      active: editor.isActive("heading", { level: 3 }),
+      onClick: () => editor.chain().focus().toggleHeading({ level: 3 }).run(),
+    },
+    {
+      label: "Bullet list",
+      display: "• List",
+      separatorBefore: true,
+      active: editor.isActive("bulletList"),
+      onClick: () => editor.chain().focus().toggleBulletList().run(),
+    },
+    {
+      label: "Ordered list",
+      display: "1. List",
+      active: editor.isActive("orderedList"),
+      onClick: () => editor.chain().focus().toggleOrderedList().run(),
+    },
+    {
+      label: "Checklist",
+      display: "☑ Checklist",
+      active: editor.isActive("taskList"),
+      onClick: () => editor.chain().focus().toggleTaskList().run(),
+    },
+  ];
+
   return (
     <div className="rounded-xl border border-stone-300 bg-white">
       <div
@@ -86,76 +148,21 @@ export function NoteEditor({ value, onChange }: NoteEditorProps) {
         aria-label="Formatting toolbar"
         className="flex flex-wrap items-center gap-1.5 border-b border-stone-200 bg-stone-50 px-3 py-2 rounded-t-xl"
       >
-        <button
-          type="button"
-          aria-label="Bold"
-          onClick={() => editor.chain().focus().toggleBold().run()}
-          className={`${btnBase} font-bold ${editor.isActive("bold") ? btnActive : btnInactive}`}
-        >
-          B
-        </button>
-        <button
-          type="button"
-          aria-label="Italic"
-          onClick={() => editor.chain().focus().toggleItalic().run()}
-          className={`${btnBase} italic ${editor.isActive("italic") ? btnActive : btnInactive}`}
-        >
-          I
-        </button>
-
-        <span className="mx-1 h-4 w-px bg-stone-300" aria-hidden="true" />
-
-        <button
-          type="button"
-          aria-label="Heading 1"
-          onClick={() => editor.chain().focus().toggleHeading({ level: 1 }).run()}
-          className={`${btnBase} ${editor.isActive("heading", { level: 1 }) ? btnActive : btnInactive}`}
-        >
-          H1
-        </button>
-        <button
-          type="button"
-          aria-label="Heading 2"
-          onClick={() => editor.chain().focus().toggleHeading({ level: 2 }).run()}
-          className={`${btnBase} ${editor.isActive("heading", { level: 2 }) ? btnActive : btnInactive}`}
-        >
-          H2
-        </button>
-        <button
-          type="button"
-          aria-label="Heading 3"
-          onClick={() => editor.chain().focus().toggleHeading({ level: 3 }).run()}
-          className={`${btnBase} ${editor.isActive("heading", { level: 3 }) ? btnActive : btnInactive}`}
-        >
-          H3
-        </button>
-
-        <span className="mx-1 h-4 w-px bg-stone-300" aria-hidden="true" />
-
-        <button
-          type="button"
-          aria-label="Bullet list"
-          onClick={() => editor.chain().focus().toggleBulletList().run()}
-          className={`${btnBase} ${editor.isActive("bulletList") ? btnActive : btnInactive}`}
-        >
-          • List
-        </button>
-        <button
-          type="button"
-          aria-label="Ordered list"
-          onClick={() => editor.chain().focus().toggleOrderedList().run()}
-          className={`${btnBase} ${editor.isActive("orderedList") ? btnActive : btnInactive}`}
-        >
-          1. List
-        </button>
-        <button
-          type="button"
-          aria-label="Checklist"
-          onClick={() => editor.chain().focus().toggleTaskList().run()}
-          className={`${btnBase} ${editor.isActive("taskList") ? btnActive : btnInactive}`}
-        >
-          ☑ Checklist
-        </button>
+        {formattingButtons.map((btn) => (
+          <span key={btn.label} className="contents">
+            {btn.separatorBefore && (
+              <span className="mx-1 h-4 w-px bg-stone-300" aria-hidden="true" />
+            )}
+            <button
+              type="button"
+              aria-label={btn.label}
+              onClick={btn.onClick}
+              className={`${btnBase} ${btn.extraClass ?? ""} ${btn.active ? btnActive : btnInactive}`}
+            >
+              {btn.display}
+            </button>
+          </span>
+        ))}
 
         <span className="mx-1 h-4 w-px bg-stone-300" aria-hidden="true" />
 

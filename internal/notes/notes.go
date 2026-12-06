@@ -12,15 +12,22 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
+// Visibility controls who in the Household can access a Note.
+type Visibility string
+
+const (
+	VisibilityPrivate Visibility = "private"
+)
+
 // Note represents a Member's Markdown note stored in PostgreSQL.
 type Note struct {
-	ID         string    `json:"id"`
-	OwnerID    string    `json:"owner_id"`
-	Title      string    `json:"title"`
-	Body       string    `json:"body"`
-	Visibility string    `json:"visibility"`
-	CreatedAt  time.Time `json:"created_at"`
-	UpdatedAt  time.Time `json:"updated_at"`
+	ID         string     `json:"id"`
+	OwnerID    string     `json:"owner_id"`
+	Title      string     `json:"title"`
+	Body       string     `json:"body"`
+	Visibility Visibility `json:"visibility"`
+	CreatedAt  time.Time  `json:"created_at"`
+	UpdatedAt  time.Time  `json:"updated_at"`
 }
 
 // Handler serves HTTP endpoints for Notes.
@@ -34,6 +41,32 @@ func NewHandler(pool *pgxpool.Pool, authHandler *auth.Handler) *Handler {
 	return &Handler{pool: pool, auth: authHandler}
 }
 
+type noteInput struct {
+	Title string `json:"title"`
+	Body  string `json:"body"`
+}
+
+func decodeNoteInput(w http.ResponseWriter, r *http.Request) (noteInput, bool) {
+	var req noteInput
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid request body")
+		return noteInput{}, false
+	}
+
+	req.Title = strings.TrimSpace(req.Title)
+	if req.Title == "" {
+		writeJSONError(w, http.StatusBadRequest, "title is required")
+		return noteInput{}, false
+	}
+	return req, true
+}
+
+func scanNote(row pgx.Row) (Note, error) {
+	var n Note
+	err := row.Scan(&n.ID, &n.OwnerID, &n.Title, &n.Body, &n.Visibility, &n.CreatedAt, &n.UpdatedAt)
+	return n, err
+}
+
 // List returns all Private Notes owned by the authenticated Member.
 func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 	member, ok := h.auth.RequireAuthenticated(w, r)
@@ -44,9 +77,9 @@ func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 	rows, err := h.pool.Query(r.Context(), `
 		SELECT id::text, owner_id::text, title, body, visibility, created_at, updated_at
 		FROM notes
-		WHERE owner_id = $1 AND visibility = 'private'
+		WHERE owner_id = $1 AND visibility = $2
 		ORDER BY updated_at DESC, created_at DESC
-	`, member.ID)
+	`, member.ID, string(VisibilityPrivate))
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "database error")
 		return
@@ -55,8 +88,8 @@ func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 
 	items := make([]Note, 0)
 	for rows.Next() {
-		var n Note
-		if err := rows.Scan(&n.ID, &n.OwnerID, &n.Title, &n.Body, &n.Visibility, &n.CreatedAt, &n.UpdatedAt); err != nil {
+		n, err := scanNote(rows)
+		if err != nil {
 			writeJSONError(w, http.StatusInternalServerError, "database error")
 			return
 		}
@@ -77,29 +110,16 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var req struct {
-		Title string `json:"title"`
-		Body  string `json:"body"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeJSONError(w, http.StatusBadRequest, "invalid request body")
+	input, ok := decodeNoteInput(w, r)
+	if !ok {
 		return
 	}
 
-	title := strings.TrimSpace(req.Title)
-	if title == "" {
-		writeJSONError(w, http.StatusBadRequest, "title is required")
-		return
-	}
-
-	var n Note
-	err := h.pool.QueryRow(r.Context(), `
+	n, err := scanNote(h.pool.QueryRow(r.Context(), `
 		INSERT INTO notes (owner_id, title, body, visibility)
-		VALUES ($1, $2, $3, 'private')
+		VALUES ($1, $2, $3, $4)
 		RETURNING id::text, owner_id::text, title, body, visibility, created_at, updated_at
-	`, member.ID, title, req.Body).Scan(
-		&n.ID, &n.OwnerID, &n.Title, &n.Body, &n.Visibility, &n.CreatedAt, &n.UpdatedAt,
-	)
+	`, member.ID, input.Title, input.Body, string(VisibilityPrivate)))
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "failed to create note")
 		return
@@ -115,15 +135,11 @@ func (h *Handler) Get(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	noteID := r.PathValue("id")
-	var n Note
-	err := h.pool.QueryRow(r.Context(), `
+	n, err := scanNote(h.pool.QueryRow(r.Context(), `
 		SELECT id::text, owner_id::text, title, body, visibility, created_at, updated_at
 		FROM notes
-		WHERE id::text = $1 AND owner_id = $2 AND visibility = 'private'
-	`, noteID, member.ID).Scan(
-		&n.ID, &n.OwnerID, &n.Title, &n.Body, &n.Visibility, &n.CreatedAt, &n.UpdatedAt,
-	)
+		WHERE id::text = $1 AND owner_id = $2 AND visibility = $3
+	`, r.PathValue("id"), member.ID, string(VisibilityPrivate)))
 	if errors.Is(err, pgx.ErrNoRows) {
 		writeJSONError(w, http.StatusNotFound, "note not found")
 		return
@@ -143,31 +159,17 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var req struct {
-		Title string `json:"title"`
-		Body  string `json:"body"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeJSONError(w, http.StatusBadRequest, "invalid request body")
+	input, ok := decodeNoteInput(w, r)
+	if !ok {
 		return
 	}
 
-	title := strings.TrimSpace(req.Title)
-	if title == "" {
-		writeJSONError(w, http.StatusBadRequest, "title is required")
-		return
-	}
-
-	noteID := r.PathValue("id")
-	var n Note
-	err := h.pool.QueryRow(r.Context(), `
+	n, err := scanNote(h.pool.QueryRow(r.Context(), `
 		UPDATE notes
 		SET title = $1, body = $2, updated_at = now()
-		WHERE id::text = $3 AND owner_id = $4 AND visibility = 'private'
+		WHERE id::text = $3 AND owner_id = $4 AND visibility = $5
 		RETURNING id::text, owner_id::text, title, body, visibility, created_at, updated_at
-	`, title, req.Body, noteID, member.ID).Scan(
-		&n.ID, &n.OwnerID, &n.Title, &n.Body, &n.Visibility, &n.CreatedAt, &n.UpdatedAt,
-	)
+	`, input.Title, input.Body, r.PathValue("id"), member.ID, string(VisibilityPrivate)))
 	if errors.Is(err, pgx.ErrNoRows) {
 		writeJSONError(w, http.StatusNotFound, "note not found")
 		return
@@ -187,11 +189,10 @@ func (h *Handler) Delete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	noteID := r.PathValue("id")
 	tag, err := h.pool.Exec(r.Context(), `
 		DELETE FROM notes
-		WHERE id::text = $1 AND owner_id = $2 AND visibility = 'private'
-	`, noteID, member.ID)
+		WHERE id::text = $1 AND owner_id = $2 AND visibility = $3
+	`, r.PathValue("id"), member.ID, string(VisibilityPrivate))
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "failed to delete note")
 		return

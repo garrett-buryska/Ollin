@@ -15,6 +15,11 @@ interface NotesViewProps {
   onBack?: () => void;
 }
 
+async function readErrorMessage(res: Response, fallback: string): Promise<string> {
+  const payload = (await res.json().catch(() => ({}))) as { error?: string };
+  return payload.error ?? fallback;
+}
+
 export function NotesView({ onBack }: NotesViewProps) {
   const [notes, setNotes] = useState<Note[]>([]);
   const [loading, setLoading] = useState(true);
@@ -37,8 +42,7 @@ export function NotesView({ onBack }: NotesViewProps) {
       .then(async (res) => {
         if (!active) return;
         if (!res.ok) {
-          const payload = (await res.json().catch(() => ({}))) as { error?: string };
-          setError(payload.error ?? "Failed to load notes");
+          setError(await readErrorMessage(res, "Failed to load notes"));
           return;
         }
         const data = (await res.json()) as { notes: Note[] };
@@ -107,8 +111,7 @@ export function NotesView({ onBack }: NotesViewProps) {
         body: JSON.stringify({ title: trimmedTitle, body }),
       });
       if (!res.ok) {
-        const payload = (await res.json().catch(() => ({}))) as { error?: string };
-        setError(payload.error ?? "Failed to save note");
+        setError(await readErrorMessage(res, "Failed to save note"));
         return;
       }
 
@@ -141,8 +144,7 @@ export function NotesView({ onBack }: NotesViewProps) {
         credentials: "same-origin",
       });
       if (!res.ok) {
-        const payload = (await res.json().catch(() => ({}))) as { error?: string };
-        setError(payload.error ?? "Failed to delete note");
+        setError(await readErrorMessage(res, "Failed to delete note"));
         return;
       }
 
