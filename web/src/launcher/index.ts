@@ -232,6 +232,8 @@ const STYLES = `
 }
 `;
 
+type Point = { x: number; y: number };
+
 const FLOAT_MARGIN = 8;
 const FLOAT_DEFAULT_INSET = 16;
 const DRAG_THRESHOLD_PX = 5;
@@ -252,7 +254,7 @@ export class OllinAppLauncherElement extends HTMLElement {
   private loading = false;
   private errorMsg: string | null = null;
   private fetchSeq = 0;
-  private floatingPos: { x: number; y: number } | null = null;
+  private floatingPos: Point | null = null;
   private suppressNextClick = false;
   private dragState: {
     pointerId: number;
@@ -279,7 +281,7 @@ export class OllinAppLauncherElement extends HTMLElement {
 
   private readonly handleViewportChange = () => {
     if (this.isFloating() && this.floatingPos) {
-      this.applyFloatingPosition(this.floatingPos.x, this.floatingPos.y);
+      this.applyFloatingPosition(this.floatingPos);
     }
     if (this.isOpen) {
       this.updatePopoverPlacement();
@@ -296,7 +298,10 @@ export class OllinAppLauncherElement extends HTMLElement {
       this.triggerEl.setPointerCapture?.(this.dragState.pointerId);
     }
     if (this.dragState.dragging) {
-      this.applyFloatingPosition(this.dragState.originX + dx, this.dragState.originY + dy);
+      this.applyFloatingPosition({
+        x: this.dragState.originX + dx,
+        y: this.dragState.originY + dy,
+      });
       if (this.isOpen) {
         this.updatePopoverPlacement();
       }
@@ -309,7 +314,9 @@ export class OllinAppLauncherElement extends HTMLElement {
     this.dragState = null;
     this.removeAttribute("data-dragging");
     if (wasDragging) {
-      this.suppressNextClick = true;
+      if (event.type === "pointerup") {
+        this.suppressNextClick = true;
+      }
       this.saveFloatingPosition();
     }
   };
@@ -407,18 +414,18 @@ export class OllinAppLauncherElement extends HTMLElement {
     };
   }
 
-  private clampFloatingPosition(x: number, y: number): { x: number; y: number } {
+  private clampFloatingPosition(pos: Point): Point {
     const { width, height } = this.getTriggerSize();
     const maxX = Math.max(FLOAT_MARGIN, window.innerWidth - width - FLOAT_MARGIN);
     const maxY = Math.max(FLOAT_MARGIN, window.innerHeight - height - FLOAT_MARGIN);
     return {
-      x: Math.min(Math.max(FLOAT_MARGIN, x), maxX),
-      y: Math.min(Math.max(FLOAT_MARGIN, y), maxY),
+      x: Math.min(Math.max(FLOAT_MARGIN, pos.x), maxX),
+      y: Math.min(Math.max(FLOAT_MARGIN, pos.y), maxY),
     };
   }
 
-  private applyFloatingPosition(x: number, y: number): void {
-    const clamped = this.clampFloatingPosition(x, y);
+  private applyFloatingPosition(pos: Point): void {
+    const clamped = this.clampFloatingPosition(pos);
     this.floatingPos = clamped;
     this.style.left = `${clamped.x}px`;
     this.style.top = `${clamped.y}px`;
@@ -432,7 +439,7 @@ export class OllinAppLauncherElement extends HTMLElement {
       return;
     }
 
-    let pos: { x: number; y: number } | null = null;
+    let pos: Point | null = null;
     try {
       const raw = localStorage.getItem(this.getStorageKey());
       if (raw) {
@@ -453,7 +460,7 @@ export class OllinAppLauncherElement extends HTMLElement {
       };
     }
 
-    this.applyFloatingPosition(pos.x, pos.y);
+    this.applyFloatingPosition(pos);
   }
 
   private saveFloatingPosition(): void {
@@ -468,6 +475,7 @@ export class OllinAppLauncherElement extends HTMLElement {
   private onTriggerPointerDown(event: PointerEvent): void {
     if (!this.isFloating()) return;
     if (event.button !== undefined && event.button !== 0) return;
+    this.suppressNextClick = false;
     if (!this.floatingPos) {
       this.initFloatingPosition();
     }

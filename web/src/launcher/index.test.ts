@@ -250,6 +250,28 @@ describe("<ollin-app-launcher> Web Component", () => {
 
     expect(trigger.getAttribute("aria-expanded")).toBe("true");
   });
+
+  it("does not swallow the next click after pointercancel", () => {
+    vi.stubGlobal("localStorage", createMemoryStorage());
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(new Response(JSON.stringify({ apps: [] }), { status: 200 })),
+    );
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 800 });
+    Object.defineProperty(window, "innerHeight", { configurable: true, value: 600 });
+
+    const el = document.createElement("ollin-app-launcher") as HTMLElement;
+    el.setAttribute("floating", "");
+    document.body.appendChild(el);
+
+    const trigger = el.shadowRoot!.querySelector("button")!;
+    trigger.dispatchEvent(pointerEvt("pointerdown", 750, 550));
+    window.dispatchEvent(pointerEvt("pointermove", 700, 500));
+    window.dispatchEvent(pointerEvt("pointercancel", 700, 500));
+
+    trigger.click();
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+  });
 });
 
 function createMemoryStorage(): Storage {

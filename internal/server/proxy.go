@@ -35,11 +35,38 @@ func launcherInjectionProxy(cfg config.Config, appsMgr *apps.Manager, next http.
 		}
 
 		proxy := httputil.NewSingleHostReverseProxy(targetURL)
+		origDirector := proxy.Director
+		proxy.Director = func(req *http.Request) {
+			origDirector(req)
+			// Restrict upstream compression to gzip/identity so HTML injection works
+			// even when the browser advertises br or zstd.
+			if req.Header.Get("Accept-Encoding") != "" {
+				req.Header.Set("Accept-Encoding", "gzip")
+			}
+		}
 		proxy.ModifyResponse = func(resp *http.Response) error {
 			return injectLauncherIntoHTMLResponse(resp, snippet)
 		}
 		proxy.ServeHTTP(w, r)
 	})
+}
+
+type multiReadCloser struct {
+	io.Reader
+	closeFn func() error
+}
+
+func (m multiReadCloser) Close() error {
+	return m.closeFn()
+}
+
+func setResponseBody(resp *http.Response, body []byte, decompressed bool) {
+	if decompressed {
+		resp.Header.Del("Content-Encoding")
+	}
+	resp.ContentLength = int64(len(body))
+	resp.Header.Set("Content-Length", strconv.Itoa(len(body)))
+	resp.Body = io.NopCloser(bytes.NewReader(body))
 }
 
 func injectLauncherIntoHTMLResponse(resp *http.Response, snippet []byte) error {
@@ -61,25 +88,41 @@ func injectLauncherIntoHTMLResponse(resp *http.Response, snippet []byte) error {
 		if err != nil {
 			return nil
 		}
-		defer func() { _ = gzReader.Close() }()
 		reader = gzReader
 	}
 
 	body, err := io.ReadAll(io.LimitReader(reader, maxInjectedHTMLBytes+1))
 	if err != nil {
+		if gzReader != nil {
+			_ = gzReader.Close()
+		}
+		_ = resp.Body.Close()
 		return err
 	}
-	_ = resp.Body.Close()
 
 	if len(body) > maxInjectedHTMLBytes {
-		resp.Body = io.NopCloser(bytes.NewReader(body))
+		origBody := resp.Body
 		if encoding == "gzip" {
 			resp.Header.Del("Content-Encoding")
-			resp.ContentLength = int64(len(body))
-			resp.Header.Set("Content-Length", strconv.Itoa(len(body)))
+			resp.Header.Del("Content-Length")
+			resp.ContentLength = -1
+		}
+		resp.Body = multiReadCloser{
+			Reader: io.MultiReader(bytes.NewReader(body), reader),
+			closeFn: func() error {
+				if gzReader != nil {
+					_ = gzReader.Close()
+				}
+				return origBody.Close()
+			},
 		}
 		return nil
 	}
+
+	if gzReader != nil {
+		_ = gzReader.Close()
+	}
+	_ = resp.Body.Close()
 
 	out := body
 	if idx := bytes.LastIndex(bytes.ToLower(body), []byte("</body>")); idx >= 0 {
@@ -89,11 +132,6 @@ func injectLauncherIntoHTMLResponse(resp *http.Response, snippet []byte) error {
 		out = append(out, body[idx:]...)
 	}
 
-	if encoding == "gzip" {
-		resp.Header.Del("Content-Encoding")
-	}
-	resp.ContentLength = int64(len(out))
-	resp.Header.Set("Content-Length", strconv.Itoa(len(out)))
-	resp.Body = io.NopCloser(bytes.NewReader(out))
+	setResponseBody(resp, out, encoding == "gzip")
 	return nil
 }

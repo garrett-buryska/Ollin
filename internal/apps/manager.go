@@ -535,7 +535,7 @@ func (m *Manager) ReconcileRoutes(ctx context.Context) error {
 
 	var errs []error
 	for _, app := range appsList {
-		route := m.appRoute(app.Subdomain, app.HostPort, app.AuthMode, app.InjectLauncher)
+		route := m.appRouteFromApp(app)
 		if err := m.caddy.UpsertAppRoute(ctx, route); err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", app.Subdomain, err))
 		}
@@ -995,7 +995,7 @@ func (m *Manager) recreateContainer(ctx context.Context, app App, image string, 
 	if startAfterCreate {
 		targetStatus = StatusRunning
 		if m.caddy != nil {
-			if err := m.caddy.UpsertAppRoute(ctx, m.appRoute(app.Subdomain, app.HostPort, app.AuthMode, app.InjectLauncher)); err != nil {
+			if err := m.caddy.UpsertAppRoute(ctx, m.appRouteFromApp(app)); err != nil {
 				if m.docker != nil && newContainerID != "" {
 					_ = m.docker.StopContainer(context.Background(), newContainerID)
 					_ = m.docker.RemoveContainer(context.Background(), newContainerID)
@@ -1045,7 +1045,7 @@ func (m *Manager) transitionLifecycle(
 	}
 	if m.caddy != nil {
 		if targetStatus == StatusRunning {
-			if err := m.caddy.UpsertAppRoute(ctx, m.appRoute(app.Subdomain, app.HostPort, app.AuthMode, app.InjectLauncher)); err != nil {
+			if err := m.caddy.UpsertAppRoute(ctx, m.appRouteFromApp(app)); err != nil {
 				return App{}, fmt.Errorf("%w: sync caddy route: %v", errOrchestration, err)
 			}
 		} else {
@@ -1085,6 +1085,10 @@ func (m *Manager) updateAppStatus(ctx context.Context, appID string, status Stat
 	return m.scanApp(row)
 }
 
+func (m *Manager) appRouteFromApp(app App) CaddyRoute {
+	return m.appRoute(app.Subdomain, app.HostPort, app.AuthMode, app.InjectLauncher)
+}
+
 func (m *Manager) appRoute(subdomain string, hostPort int, authMode AuthMode, injectLauncher bool) CaddyRoute {
 	if authMode == "" {
 		authMode = AuthModeProxyOnly
@@ -1114,7 +1118,7 @@ func (m *Manager) SetInjectLauncher(ctx context.Context, actor Actor, appID stri
 	}
 
 	if m.caddy != nil && updated.Status == StatusRunning {
-		if err := m.caddy.UpsertAppRoute(ctx, m.appRoute(updated.Subdomain, updated.HostPort, updated.AuthMode, updated.InjectLauncher)); err != nil {
+		if err := m.caddy.UpsertAppRoute(ctx, m.appRouteFromApp(updated)); err != nil {
 			return App{}, fmt.Errorf("%w: sync caddy route: %v", errOrchestration, err)
 		}
 	}
