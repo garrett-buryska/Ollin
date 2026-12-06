@@ -1380,3 +1380,48 @@ func TestAdminUpdateAllPartialFailureSummary(t *testing.T) {
 		t.Fatalf("broken app container_id = %q, want preserved %q", brokenContainerID, brokenApp.ContainerID)
 	}
 }
+
+func TestAppStartRecreatesMissingContainer(t *testing.T) {
+	docker := &fakeDockerClient{}
+	caddy := &fakeCaddyClient{}
+	handler, pool, _ := setupTestAppsServer(t, docker, caddy)
+
+	_, _, adminCookie := enrollAdminTOTP(t, handler)
+	attachRec := postJSONWithCookie(t, handler, "/api/admin/apps", map[string]any{
+		"name":           "Whoami",
+		"subdomain":      "whoami",
+		"image":          "traefik/whoami:v1.10",
+		"container_port": 80,
+	}, adminCookie)
+	if attachRec.Code != http.StatusCreated {
+		t.Fatalf("attach status = %d, body = %s", attachRec.Code, attachRec.Body.String())
+	}
+	var attached struct {
+		App apps.App `json:"app"`
+	}
+	_ = json.Unmarshal(attachRec.Body.Bytes(), &attached)
+
+	// Simulate an interrupted update leaving container_id empty and status stopped.
+	if _, err := pool.Exec(context.Background(), `UPDATE installed_apps SET container_id = '', status = 'stopped' WHERE id = $1`, attached.App.ID); err != nil {
+		t.Fatalf("clear container_id: %v", err)
+	}
+	createdBefore := len(docker.createdSpecs)
+
+	startRec := postJSONWithCookie(t, handler, "/api/admin/apps/"+attached.App.ID+"/start", nil, adminCookie)
+	if startRec.Code != http.StatusOK {
+		t.Fatalf("start status = %d, want 200 (body=%s)", startRec.Code, startRec.Body.String())
+	}
+	var started struct {
+		App apps.App `json:"app"`
+	}
+	_ = json.Unmarshal(startRec.Body.Bytes(), &started)
+	if started.App.Status != apps.StatusRunning {
+		t.Fatalf("started status = %q, want running", started.App.Status)
+	}
+	if started.App.ContainerID == "" {
+		t.Fatalf("expected Start to recreate missing container, got empty container_id")
+	}
+	if len(docker.createdSpecs) != createdBefore+1 {
+		t.Fatalf("expected 1 new container created, got %d", len(docker.createdSpecs)-createdBefore)
+	}
+}

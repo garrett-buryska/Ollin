@@ -1038,6 +1038,25 @@ func (m *Manager) transitionLifecycle(
 	if err != nil {
 		return App{}, err
 	}
+	if m.docker != nil && app.ContainerID == "" && targetStatus == StatusRunning {
+		updated, err := m.recreateContainer(ctx, app, app.Image, app.EnvConfig, true)
+		if err != nil {
+			return App{}, err
+		}
+		_ = m.audit.Record(ctx, audit.Input{
+			ActorID:       actorIDPtr(actor),
+			ActorUsername: actor.Username,
+			Category:      audit.CategorySecurity,
+			Action:        auditAction,
+			TargetType:    "app",
+			TargetID:      updated.ID,
+			TargetLabel:   updated.Subdomain,
+			Metadata: map[string]any{
+				"status": string(targetStatus),
+			},
+		})
+		return updated, nil
+	}
 	if m.docker != nil && app.ContainerID != "" {
 		if err := dockerOp(app.ContainerID); err != nil {
 			return App{}, fmt.Errorf("%w: %v", errOrchestration, err)
