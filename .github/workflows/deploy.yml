@@ -47,17 +47,4 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
-  deploy:
-    needs: build
-    runs-on: self-hosted
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Sync compose configuration
-        run: install -m 0644 compose.yml /opt/ollin/compose.yml
-
-      - name: Pull and restart Ollin stack
-        run: |
-          docker compose --env-file /opt/ollin/.env -f /opt/ollin/compose.yml pull ollin
-          docker compose --env-file /opt/ollin/.env -f /opt/ollin/compose.yml up -d --remove-orphans
+# Deployment is on-demand: run ./update.sh on the server (see docs/self-hosting.md).

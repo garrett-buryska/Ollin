@@ -1,6 +1,6 @@
 # Self-Hosting Ollin
 
-Ollin runs as a Docker Compose stack (`ollin` + `postgres`) behind host-level **Caddy** and **Cloudflare Tunnel (`cloudflared`)**, with automated builds and deployments via **GitHub Actions** and a **self-hosted runner**.
+Ollin runs as a Docker Compose stack (`ollin` + `postgres`) behind host-level **Caddy** and **Cloudflare Tunnel (`cloudflared`)**, with images built by **GitHub Actions** and published to GHCR, and on-demand updates via `update.sh`.
 
 All secrets (`.env` and Cloudflare Tunnel tokens) live **only on the server** and must never be committed to Git.
 
@@ -108,12 +108,9 @@ To place a modular or third-party app at `<app>.<DOMAIN>` behind Ollin authentic
 4. **Trust `X-Ollin-*` headers only behind Caddy.** Caddy's `copy_headers` sets `X-Ollin-Member-ID`, `X-Ollin-Username`, and `X-Ollin-Role` from Ollin's `/api/auth/verify` response and strips/overwrites client-supplied values on authenticated requests. Because the app is bound to `127.0.0.1` and only reachable through Caddy, clients cannot spoof those headers.
 5. **Verify unauthenticated access is blocked.** Test from an incognito window: visiting `https://<app>.<DOMAIN>` should redirect (`302`) to `https://ollin.<DOMAIN>/login?redirect=...`, and an XHR/API request (`curl -I -H 'X-Requested-With: XMLHttpRequest' https://<app>.<DOMAIN>`) should return `401 Unauthorized`.
 
-## 5. Deploy via GitHub Actions (GHCR + self-hosted runner)
+## 5. Build via GitHub Actions (GHCR)
 
-`.github/workflows/deploy.yml` builds the Docker image on `ubuntu-latest`, pushes it to `ghcr.io/garrett-buryska/ollin`, and runs the `deploy` job on your `self-hosted` runner on the server:
-
-1. Register a GitHub Actions self-hosted runner on the server (with the runner user in the `docker` group and write access to `/opt/ollin`).
-2. Push to `main` (or trigger **Build and Deploy** manually from GitHub Actions).
+`.github/workflows/deploy.yml` builds the Docker image on `ubuntu-latest` and pushes it to `ghcr.io/garrett-buryska/ollin` on every push to `main` (or manual **Build and Deploy** dispatch). It does not deploy: no self-hosted runner is required. Roll the new image out on the server with `./update.sh` (see section 6).
 
 ## 6. Universal updates & rollback (`update.sh` / `rollback.sh`)
 
