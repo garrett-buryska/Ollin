@@ -123,7 +123,8 @@ func buildCaddyRouteJSON(route CaddyRoute, ollinUpstream string) map[string]any 
 						"handler": "headers",
 						"request": map[string]any{
 							"set": map[string][]string{
-								"X-Ollin-Member-ID": {"{http.reverse_proxy.header.X-Ollin-Member-ID}"},
+								// Caddy v2.6's {http.reverse_proxy.header.*} lookup is case-sensitive against canonicalized http.Header keys.
+								"X-Ollin-Member-Id": {"{http.reverse_proxy.header.X-Ollin-Member-Id}"},
 								"X-Ollin-Username":  {"{http.reverse_proxy.header.X-Ollin-Username}"},
 								"X-Ollin-Role":      {"{http.reverse_proxy.header.X-Ollin-Role}"},
 							},

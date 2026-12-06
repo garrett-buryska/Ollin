@@ -255,6 +255,20 @@ func TestHTTPCaddyClientUpsertIdempotent(t *testing.T) {
 	if lastRoute["@id"] != "ollin_app_demo" {
 		t.Fatalf("@id = %v, want ollin_app_demo", lastRoute["@id"])
 	}
+	handleList, _ := lastRoute["handle"].([]any)
+	authProxy, _ := handleList[0].(map[string]any)
+	handleResp, _ := authProxy["handle_response"].([]any)
+	respEntry, _ := handleResp[0].(map[string]any)
+	okRoutes, _ := respEntry["routes"].([]any)
+	okRoute, _ := okRoutes[0].(map[string]any)
+	okHandlers, _ := okRoute["handle"].([]any)
+	hdrHandler, _ := okHandlers[0].(map[string]any)
+	reqCfg, _ := hdrHandler["request"].(map[string]any)
+	setHdrs, _ := reqCfg["set"].(map[string]any)
+	memberIDVals, _ := setHdrs["X-Ollin-Member-Id"].([]any)
+	if len(memberIDVals) != 1 || memberIDVals[0] != "{http.reverse_proxy.header.X-Ollin-Member-Id}" {
+		t.Fatalf("X-Ollin-Member-Id copy header = %v, want canonical {http.reverse_proxy.header.X-Ollin-Member-Id}", memberIDVals)
+	}
 
 	if err := client.RemoveAppRoute(context.Background(), "ollin_app_demo"); err != nil {
 		t.Fatalf("RemoveAppRoute: %v", err)
