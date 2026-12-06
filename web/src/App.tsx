@@ -486,7 +486,7 @@ function HomeHub({
           },
           {
             title: "Audit Log",
-            description: "Review security actions and Household activity.",
+            description: "Review security actions and Household Audit Entries.",
             actionLabel: "View audit",
             view: "audit" as const,
           },
@@ -515,7 +515,7 @@ function HomeHub({
                 href={app.url}
                 className="flex items-start gap-4 rounded-xl border border-stone-200 bg-white p-5 text-left transition-colors hover:border-stone-400"
               >
-                <AppIcon name={app.name} iconUrl={app.icon_url ?? app.icon} />
+                <AppIcon name={app.name} iconUrl={app.icon_url} />
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center justify-between gap-2">
                     <h3 className="truncate font-medium text-stone-900">{app.name}</h3>

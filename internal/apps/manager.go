@@ -1143,16 +1143,10 @@ func (m *Manager) scanApp(row pgx.Row) (App, error) {
 
 func resolveAppIconURL(appOrigin, icon string) string {
 	trimmed := strings.TrimSpace(icon)
-	if trimmed == "" {
+	if trimmed == "" || !strings.HasPrefix(trimmed, "/") || strings.HasPrefix(trimmed, "//") {
 		return ""
 	}
-	if strings.HasPrefix(trimmed, "http://") || strings.HasPrefix(trimmed, "https://") {
-		return trimmed
-	}
-	if strings.HasPrefix(trimmed, "/") && !strings.HasPrefix(trimmed, "//") {
-		return strings.TrimRight(appOrigin, "/") + trimmed
-	}
-	return ""
+	return strings.TrimRight(appOrigin, "/") + trimmed
 }
 
 func allocateHostPort(ctx context.Context, tx pgx.Tx) (int, error) {
