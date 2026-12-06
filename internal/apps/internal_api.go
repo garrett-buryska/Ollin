@@ -203,7 +203,7 @@ func normalizeAppAuditCategory(raw string) (audit.Category, error) {
 		return audit.CategoryApp, nil
 	}
 	switch audit.Category(cat) {
-	case audit.CategoryApp, audit.Category("note"), audit.Category("event"):
+	case audit.CategoryApp, audit.CategoryNote, audit.CategoryEvent:
 		return audit.Category(cat), nil
 	default:
 		return "", errors.New("category must be app, note, or event")

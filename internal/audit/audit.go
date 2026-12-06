@@ -18,6 +18,8 @@ type Category string
 const (
 	CategorySecurity Category = "security"
 	CategoryApp      Category = "app"
+	CategoryNote     Category = "note"
+	CategoryEvent    Category = "event"
 )
 
 // Entry represents an immutable Audit Entry stored in PostgreSQL.

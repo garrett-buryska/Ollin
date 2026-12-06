@@ -69,7 +69,7 @@ func Load() (Config, error) {
 		AuditRetentionDays: retentionDays,
 		DockerSocket:       envOrDefault("DOCKER_SOCKET", "/var/run/docker.sock"),
 		CaddyAdminURL:      strings.TrimRight(envOrDefault("CADDY_ADMIN_URL", "http://host.docker.internal:2019"), "/"),
-		CoreInternalURL:    strings.TrimRight(envOrDefault("OLLIN_CORE_URL", fmt.Sprintf("http://host.docker.internal:%s", portFromAddr(addr))), "/"),
+		CoreInternalURL:    strings.TrimRight(os.Getenv("OLLIN_CORE_URL"), "/"),
 	}
 
 	if cfg.DatabaseURL == "" {
