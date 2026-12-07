@@ -10,21 +10,13 @@ import (
 	"strings"
 )
 
-// Actor identifies the authenticated Member performing an App action.
-type Actor struct {
-	ID       string
-	Username string
-	IsAdmin  bool
-}
-
-// AuthFunc extracts and authorizes the caller for an App endpoint.
-type AuthFunc func(w http.ResponseWriter, r *http.Request) (Actor, bool)
+// AuthFunc authorizes the caller for an App endpoint.
+type AuthFunc func(w http.ResponseWriter, r *http.Request) bool
 
 // AdminAttachHandler handles POST /api/admin/apps for both raw OCI images and Manifest/Catalog installs.
 func (m *Manager) AdminAttachHandler(requireAdmin AuthFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		actor, ok := requireAdmin(w, r)
-		if !ok {
+		if !requireAdmin(w, r) {
 			return
 		}
 		var in struct {
@@ -42,7 +34,7 @@ func (m *Manager) AdminAttachHandler(requireAdmin AuthFunc) http.HandlerFunc {
 			err error
 		)
 		if strings.TrimSpace(in.ManifestURL) != "" {
-			app, err = m.AttachFromManifest(r.Context(), actor, AttachManifestInput{
+			app, err = m.AttachFromManifest(r.Context(), AttachManifestInput{
 				ManifestURL:    in.ManifestURL,
 				SourceType:     in.SourceType,
 				Subdomain:      in.Subdomain,
@@ -50,7 +42,7 @@ func (m *Manager) AdminAttachHandler(requireAdmin AuthFunc) http.HandlerFunc {
 				Env:            in.Env,
 			})
 		} else {
-			app, err = m.AttachRawOCI(r.Context(), actor, in.AttachRawOCIInput)
+			app, err = m.AttachRawOCI(r.Context(), in.AttachRawOCIInput)
 		}
 		if err != nil {
 			writeAppError(w, err, "failed to attach app")
@@ -68,7 +60,7 @@ func (m *Manager) AdminListHandler(requireAdmin AuthFunc) http.HandlerFunc {
 // AdminDetachHandler handles DELETE /api/admin/apps/{id}.
 func (m *Manager) AdminDetachHandler(requireAdmin AuthFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		actor, appID, ok := requireAdminWithAppID(w, r, requireAdmin)
+		appID, ok := requireAdminWithAppID(w, r, requireAdmin)
 		if !ok {
 			return
 		}
@@ -86,7 +78,7 @@ func (m *Manager) AdminDetachHandler(requireAdmin AuthFunc) http.HandlerFunc {
 			deleteData = body.DeleteData
 		}
 
-		err := m.Detach(r.Context(), actor, appID, deleteData)
+		err := m.Detach(r.Context(), appID, deleteData)
 		if err != nil {
 			writeAppError(w, err, "failed to detach app")
 			return
@@ -118,11 +110,10 @@ func (m *Manager) AdminUpdateHandler(requireAdmin AuthFunc) http.HandlerFunc {
 // AdminUpdateAllHandler handles POST /api/admin/apps/update-all.
 func (m *Manager) AdminUpdateAllHandler(requireAdmin AuthFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		actor, ok := requireAdmin(w, r)
-		if !ok {
+		if !requireAdmin(w, r) {
 			return
 		}
-		summary, err := m.UpdateAll(r.Context(), actor, "")
+		summary, err := m.UpdateAll(r.Context(), "")
 		if err != nil {
 			writeAppError(w, err, "failed to update apps")
 			return
@@ -139,7 +130,7 @@ func (m *Manager) AdminRollbackHandler(requireAdmin AuthFunc) http.HandlerFunc {
 // AdminUpdateEnvHandler handles PUT /api/admin/apps/{id}/env.
 func (m *Manager) AdminUpdateEnvHandler(requireAdmin AuthFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		actor, appID, ok := requireAdminWithAppID(w, r, requireAdmin)
+		appID, ok := requireAdminWithAppID(w, r, requireAdmin)
 		if !ok {
 			return
 		}
@@ -150,7 +141,7 @@ func (m *Manager) AdminUpdateEnvHandler(requireAdmin AuthFunc) http.HandlerFunc 
 			writeJSONError(w, http.StatusBadRequest, "invalid JSON body")
 			return
 		}
-		app, err := m.UpdateEnv(r.Context(), actor, appID, body.Env)
+		app, err := m.UpdateEnv(r.Context(), appID, body.Env)
 		if err != nil {
 			writeAppError(w, err, "failed to update app environment")
 			return
@@ -162,7 +153,7 @@ func (m *Manager) AdminUpdateEnvHandler(requireAdmin AuthFunc) http.HandlerFunc 
 // AdminStatusHandler handles GET /api/admin/apps/{id}/status.
 func (m *Manager) AdminStatusHandler(requireAdmin AuthFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		_, appID, ok := requireAdminWithAppID(w, r, requireAdmin)
+		appID, ok := requireAdminWithAppID(w, r, requireAdmin)
 		if !ok {
 			return
 		}
@@ -178,7 +169,7 @@ func (m *Manager) AdminStatusHandler(requireAdmin AuthFunc) http.HandlerFunc {
 // AdminLogsHandler handles GET /api/admin/apps/{id}/logs.
 func (m *Manager) AdminLogsHandler(requireAdmin AuthFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		_, appID, ok := requireAdminWithAppID(w, r, requireAdmin)
+		appID, ok := requireAdminWithAppID(w, r, requireAdmin)
 		if !ok {
 			return
 		}
@@ -200,11 +191,10 @@ func (m *Manager) AdminLogsHandler(requireAdmin AuthFunc) http.HandlerFunc {
 // AdminReconcileHandler handles POST /api/admin/apps/reconcile.
 func (m *Manager) AdminReconcileHandler(requireAdmin AuthFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		actor, ok := requireAdmin(w, r)
-		if !ok {
+		if !requireAdmin(w, r) {
 			return
 		}
-		if err := m.ReconcileRoutesAdmin(r.Context(), actor); err != nil {
+		if err := m.ReconcileRoutesAdmin(r.Context()); err != nil {
 			writeAppError(w, err, "failed to reconcile caddy routes")
 			return
 		}
@@ -215,14 +205,14 @@ func (m *Manager) AdminReconcileHandler(requireAdmin AuthFunc) http.HandlerFunc 
 func (m *Manager) appActionHandler(
 	requireAdmin AuthFunc,
 	fallbackMsg string,
-	action func(ctx context.Context, actor Actor, appID string) (App, error),
+	action func(ctx context.Context, appID string) (App, error),
 ) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		actor, appID, ok := requireAdminWithAppID(w, r, requireAdmin)
+		appID, ok := requireAdminWithAppID(w, r, requireAdmin)
 		if !ok {
 			return
 		}
-		app, err := action(r.Context(), actor, appID)
+		app, err := action(r.Context(), appID)
 		if err != nil {
 			writeAppError(w, err, fallbackMsg)
 			return
@@ -231,17 +221,16 @@ func (m *Manager) appActionHandler(
 	}
 }
 
-func requireAdminWithAppID(w http.ResponseWriter, r *http.Request, requireAdmin AuthFunc) (Actor, string, bool) {
-	actor, ok := requireAdmin(w, r)
-	if !ok {
-		return Actor{}, "", false
+func requireAdminWithAppID(w http.ResponseWriter, r *http.Request, requireAdmin AuthFunc) (string, bool) {
+	if !requireAdmin(w, r) {
+		return "", false
 	}
 	appID := r.PathValue("id")
 	if appID == "" {
 		writeJSONError(w, http.StatusBadRequest, "app id is required")
-		return Actor{}, "", false
+		return "", false
 	}
-	return actor, appID, true
+	return appID, true
 }
 
 func writeAppError(w http.ResponseWriter, err error, fallbackMsg string) {
@@ -262,7 +251,7 @@ func writeAppError(w http.ResponseWriter, err error, fallbackMsg string) {
 // AdminCatalogHandler handles GET /api/admin/catalog.
 func (m *Manager) AdminCatalogHandler(requireAdmin AuthFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if _, ok := requireAdmin(w, r); !ok {
+		if !requireAdmin(w, r) {
 			return
 		}
 		entries, err := m.LoadCatalog(r.Context())
@@ -277,7 +266,7 @@ func (m *Manager) AdminCatalogHandler(requireAdmin AuthFunc) http.HandlerFunc {
 // AdminManifestPreviewHandler handles POST /api/admin/apps/manifest/preview.
 func (m *Manager) AdminManifestPreviewHandler(requireAdmin AuthFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if _, ok := requireAdmin(w, r); !ok {
+		if !requireAdmin(w, r) {
 			return
 		}
 		var body struct {
@@ -306,7 +295,7 @@ func (m *Manager) LauncherListHandler(requireAuth AuthFunc) http.HandlerFunc {
 
 func (m *Manager) listHandler(requireAuth AuthFunc, runningOnly bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if _, ok := requireAuth(w, r); !ok {
+		if !requireAuth(w, r) {
 			return
 		}
 		items, err := m.listApps(r.Context(), runningOnly)
@@ -331,7 +320,7 @@ func writeJSONError(w http.ResponseWriter, status int, msg string) {
 // AdminUpdateLauncherHandler handles PUT /api/admin/apps/{id}/launcher.
 func (m *Manager) AdminUpdateLauncherHandler(requireAdmin AuthFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		actor, appID, ok := requireAdminWithAppID(w, r, requireAdmin)
+		appID, ok := requireAdminWithAppID(w, r, requireAdmin)
 		if !ok {
 			return
 		}
@@ -342,7 +331,7 @@ func (m *Manager) AdminUpdateLauncherHandler(requireAdmin AuthFunc) http.Handler
 			writeJSONError(w, http.StatusBadRequest, "inject_launcher boolean is required")
 			return
 		}
-		app, err := m.SetInjectLauncher(r.Context(), actor, appID, *body.InjectLauncher)
+		app, err := m.SetInjectLauncher(r.Context(), appID, *body.InjectLauncher)
 		if err != nil {
 			writeAppError(w, err, "failed to update launcher injection")
 			return
@@ -354,7 +343,7 @@ func (m *Manager) AdminUpdateLauncherHandler(requireAdmin AuthFunc) http.Handler
 // AdminUpdateIconHandler handles PUT /api/admin/apps/{id}/icon for uploading an icon file or setting an icon path/URL.
 func (m *Manager) AdminUpdateIconHandler(requireAdmin AuthFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		actor, appID, ok := requireAdminWithAppID(w, r, requireAdmin)
+		appID, ok := requireAdminWithAppID(w, r, requireAdmin)
 		if !ok {
 			return
 		}
@@ -378,7 +367,7 @@ func (m *Manager) AdminUpdateIconHandler(requireAdmin AuthFunc) http.HandlerFunc
 				writeJSONError(w, http.StatusBadRequest, "failed to read icon file")
 				return
 			}
-			app, err := m.SetCustomIcon(r.Context(), actor, appID, data)
+			app, err := m.SetCustomIcon(r.Context(), appID, data)
 			if err != nil {
 				writeAppError(w, err, "failed to update App icon")
 				return
@@ -394,7 +383,7 @@ func (m *Manager) AdminUpdateIconHandler(requireAdmin AuthFunc) http.HandlerFunc
 			writeJSONError(w, http.StatusBadRequest, "invalid JSON body")
 			return
 		}
-		app, err := m.SetIconPathOrURL(r.Context(), actor, appID, body.Icon)
+		app, err := m.SetIconPathOrURL(r.Context(), appID, body.Icon)
 		if err != nil {
 			writeAppError(w, err, "failed to update App icon")
 			return
@@ -406,11 +395,11 @@ func (m *Manager) AdminUpdateIconHandler(requireAdmin AuthFunc) http.HandlerFunc
 // AdminDeleteIconHandler handles DELETE /api/admin/apps/{id}/icon.
 func (m *Manager) AdminDeleteIconHandler(requireAdmin AuthFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		actor, appID, ok := requireAdminWithAppID(w, r, requireAdmin)
+		appID, ok := requireAdminWithAppID(w, r, requireAdmin)
 		if !ok {
 			return
 		}
-		app, err := m.SetIconPathOrURL(r.Context(), actor, appID, "")
+		app, err := m.SetIconPathOrURL(r.Context(), appID, "")
 		if err != nil {
 			writeAppError(w, err, "failed to clear App icon")
 			return
@@ -422,7 +411,7 @@ func (m *Manager) AdminDeleteIconHandler(requireAdmin AuthFunc) http.HandlerFunc
 // AppIconHandler handles GET /api/apps/{id}/icon for authenticated Members.
 func (m *Manager) AppIconHandler(requireAuth AuthFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if _, ok := requireAuth(w, r); !ok {
+		if !requireAuth(w, r) {
 			return
 		}
 		appID := r.PathValue("id")

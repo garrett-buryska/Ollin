@@ -70,8 +70,7 @@ func runWithDeps(ctx context.Context, args []string, stdout io.Writer, newAppsMg
 				newAppsMgr = apps.NewDefaultManager
 			}
 			appsMgr := newAppsMgr(pool, cfg)
-			actor := apps.Actor{Username: cfg.AdminUsername, IsAdmin: true}
-			summary, err := appsMgr.UpdateAll(ctx, actor, slug)
+			summary, err := appsMgr.UpdateAll(ctx, slug)
 			if err != nil {
 				return fmt.Errorf("update-apps: %w", err)
 			}

@@ -183,7 +183,7 @@ func NewDefaultManager(pool *pgxpool.Pool, cfg config.Config) *Manager {
 
 // AttachRawOCI persists an App, pulls and starts its container, and syncs its Caddy route.
 // If pull, start, or Caddy sync fails, created resources and the DB row are rolled back.
-func (m *Manager) AttachRawOCI(ctx context.Context, actor Actor, in AttachRawOCIInput) (App, error) {
+func (m *Manager) AttachRawOCI(ctx context.Context, in AttachRawOCIInput) (App, error) {
 	norm, err := normalizeRawOCIInput(in)
 	if err != nil {
 		return App{}, fmt.Errorf("%w: %v", errValidation, err)
@@ -192,7 +192,7 @@ func (m *Manager) AttachRawOCI(ctx context.Context, actor Actor, in AttachRawOCI
 	if in.InjectLauncher != nil {
 		injectLauncher = *in.InjectLauncher
 	}
-	return m.attachNormalized(ctx, actor, attachSpec{
+	return m.attachNormalized(ctx, attachSpec{
 		Slug:           norm.Subdomain,
 		Subdomain:      norm.Subdomain,
 		Name:           norm.Name,
@@ -210,7 +210,7 @@ func (m *Manager) AttachRawOCI(ctx context.Context, actor Actor, in AttachRawOCI
 
 // AttachFromManifest resolves and validates an ollin-app.json manifest, merges defaults and
 // required env inputs, and attaches the App.
-func (m *Manager) AttachFromManifest(ctx context.Context, actor Actor, in AttachManifestInput) (App, error) {
+func (m *Manager) AttachFromManifest(ctx context.Context, in AttachManifestInput) (App, error) {
 	manifest, resolvedURL, err := m.ResolveAndFetchManifest(ctx, in.ManifestURL)
 	if err != nil {
 		return App{}, err
@@ -241,7 +241,7 @@ func (m *Manager) AttachFromManifest(ctx context.Context, actor Actor, in Attach
 	if in.InjectLauncher != nil {
 		injectLauncher = *in.InjectLauncher
 	}
-	return m.attachNormalized(ctx, actor, attachSpec{
+	return m.attachNormalized(ctx, attachSpec{
 		Slug:           manifest.Slug,
 		Subdomain:      sub,
 		Name:           manifest.Name,
@@ -276,7 +276,7 @@ func mergeManifestEnv(schema map[string]ManifestEnvVar, provided map[string]stri
 	return merged, nil
 }
 
-func (m *Manager) attachNormalized(ctx context.Context, actor Actor, in attachSpec) (App, error) {
+func (m *Manager) attachNormalized(ctx context.Context, in attachSpec) (App, error) {
 	rawToken, tokenHash, err := generateAppToken()
 	if err != nil {
 		return App{}, fmt.Errorf("%w: generate app token: %v", errOrchestration, err)
@@ -413,7 +413,7 @@ func stripHostPort(host string) string {
 // Detach stops and removes an App's container and Caddy route.
 // By default (deleteData == false), its PostgreSQL database and volumes are preserved.
 // When deleteData is true, its database, role, and declared named volumes are dropped.
-func (m *Manager) Detach(ctx context.Context, actor Actor, appID string, deleteData bool) error {
+func (m *Manager) Detach(ctx context.Context, appID string, deleteData bool) error {
 	app, err := m.getAppByID(ctx, appID)
 	if err != nil {
 		return err
@@ -502,7 +502,7 @@ func (m *Manager) ReconcileRoutes(ctx context.Context) error {
 }
 
 // ReconcileRoutesAdmin reconciles Caddy routes for all running Apps.
-func (m *Manager) ReconcileRoutesAdmin(ctx context.Context, actor Actor) error {
+func (m *Manager) ReconcileRoutesAdmin(ctx context.Context) error {
 	if err := m.ReconcileRoutes(ctx); err != nil {
 		return fmt.Errorf("%w: %v", errOrchestration, err)
 	}
@@ -542,28 +542,28 @@ func (m *Manager) Logs(ctx context.Context, appID string, tail int) (string, err
 }
 
 // Start starts an attached App's container and syncs its Caddy route.
-func (m *Manager) Start(ctx context.Context, actor Actor, appID string) (App, error) {
+func (m *Manager) Start(ctx context.Context, appID string) (App, error) {
 	return m.transitionLifecycle(ctx, appID, StatusRunning, func(containerID string) error {
 		return m.docker.StartContainer(ctx, containerID)
 	})
 }
 
 // Stop stops an attached App's container and removes its Caddy route.
-func (m *Manager) Stop(ctx context.Context, actor Actor, appID string) (App, error) {
+func (m *Manager) Stop(ctx context.Context, appID string) (App, error) {
 	return m.transitionLifecycle(ctx, appID, StatusStopped, func(containerID string) error {
 		return m.docker.StopContainer(ctx, containerID)
 	})
 }
 
 // Restart restarts an attached App's container and syncs its Caddy route.
-func (m *Manager) Restart(ctx context.Context, actor Actor, appID string) (App, error) {
+func (m *Manager) Restart(ctx context.Context, appID string) (App, error) {
 	return m.transitionLifecycle(ctx, appID, StatusRunning, func(containerID string) error {
 		return m.docker.RestartContainer(ctx, containerID)
 	})
 }
 
 // UpdateEnv updates an App's environment variable configuration and recreates its container.
-func (m *Manager) UpdateEnv(ctx context.Context, actor Actor, appID string, env map[string]string) (App, error) {
+func (m *Manager) UpdateEnv(ctx context.Context, appID string, env map[string]string) (App, error) {
 	app, err := m.getAppByID(ctx, appID)
 	if err != nil {
 		return App{}, err
@@ -580,7 +580,7 @@ func (m *Manager) UpdateEnv(ctx context.Context, actor Actor, appID string, env 
 }
 
 // Update re-pulls an App's OCI image and recreates its container while preserving its database and volumes.
-func (m *Manager) Update(ctx context.Context, actor Actor, appID string) (App, error) {
+func (m *Manager) Update(ctx context.Context, appID string) (App, error) {
 	app, err := m.getAppByID(ctx, appID)
 	if err != nil {
 		return App{}, err
@@ -654,7 +654,7 @@ type UpdateAllSummary struct {
 
 // UpdateAll updates all attached Apps, or only the App matching slug when non-empty.
 // Any failing App's previous container is preserved by Update and recorded in Failed.
-func (m *Manager) UpdateAll(ctx context.Context, actor Actor, slug string) (UpdateAllSummary, error) {
+func (m *Manager) UpdateAll(ctx context.Context, slug string) (UpdateAllSummary, error) {
 	allApps, err := m.ListAdmin(ctx)
 	if err != nil {
 		return UpdateAllSummary{}, err
@@ -687,7 +687,7 @@ func (m *Manager) UpdateAll(ctx context.Context, actor Actor, slug string) (Upda
 			Subdomain: app.Subdomain,
 			Image:     app.Image,
 		}
-		if _, err := m.Update(ctx, actor, app.ID); err != nil {
+		if _, err := m.Update(ctx, app.ID); err != nil {
 			res.Status = UpdateOutcomeFailed
 			res.Error = err.Error()
 			summary.Failed = append(summary.Failed, res)
@@ -700,7 +700,7 @@ func (m *Manager) UpdateAll(ctx context.Context, actor Actor, slug string) (Upda
 }
 
 // Rollback reverts an App's container to its captured previous_image and reconciles its Caddy route.
-func (m *Manager) Rollback(ctx context.Context, actor Actor, appID string) (App, error) {
+func (m *Manager) Rollback(ctx context.Context, appID string) (App, error) {
 	app, err := m.getAppByID(ctx, appID)
 	if err != nil {
 		return App{}, err
@@ -998,7 +998,7 @@ func (m *Manager) appRoute(subdomain string, hostPort int, authMode AuthMode, in
 }
 
 // SetInjectLauncher updates an App's inject_launcher flag and reconciles its Caddy route when running.
-func (m *Manager) SetInjectLauncher(ctx context.Context, actor Actor, appID string, inject bool) (App, error) {
+func (m *Manager) SetInjectLauncher(ctx context.Context, appID string, inject bool) (App, error) {
 	row := m.pool.QueryRow(ctx, `
 		UPDATE installed_apps
 		SET inject_launcher = $2, updated_at = now()
@@ -1368,7 +1368,7 @@ func ValidateUploadedIcon(data []byte) (string, error) {
 }
 
 // SetCustomIcon stores an uploaded custom icon image for a raw OCI App.
-func (m *Manager) SetCustomIcon(ctx context.Context, actor Actor, appID string, data []byte) (App, error) {
+func (m *Manager) SetCustomIcon(ctx context.Context, appID string, data []byte) (App, error) {
 	contentType, err := ValidateUploadedIcon(data)
 	if err != nil {
 		return App{}, fmt.Errorf("%w: %v", errValidation, err)
@@ -1377,7 +1377,7 @@ func (m *Manager) SetCustomIcon(ctx context.Context, actor Actor, appID string, 
 }
 
 // SetIconPathOrURL updates or clears the icon path/URL for a raw OCI App, clearing any stored icon bytes.
-func (m *Manager) SetIconPathOrURL(ctx context.Context, actor Actor, appID, rawIcon string) (App, error) {
+func (m *Manager) SetIconPathOrURL(ctx context.Context, appID, rawIcon string) (App, error) {
 	validated, err := validateOptionalRawOCIIcon(rawIcon)
 	if err != nil {
 		return App{}, fmt.Errorf("%w: %v", errValidation, err)

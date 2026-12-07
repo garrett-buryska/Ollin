@@ -180,8 +180,7 @@ func TestCLIUpdateApps(t *testing.T) {
 		t.Fatalf("load config: %v", err)
 	}
 	mgr := factory(pool, cfg)
-	actor := apps.Actor{Username: "admin", IsAdmin: true}
-	if _, err := mgr.AttachRawOCI(ctx, actor, apps.AttachRawOCIInput{
+	if _, err := mgr.AttachRawOCI(ctx, apps.AttachRawOCIInput{
 		Name:          "Notes",
 		Subdomain:     "notes",
 		Image:         "ollin/notes:latest",
@@ -189,7 +188,7 @@ func TestCLIUpdateApps(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("attach notes: %v", err)
 	}
-	if _, err := mgr.AttachRawOCI(ctx, actor, apps.AttachRawOCIInput{
+	if _, err := mgr.AttachRawOCI(ctx, apps.AttachRawOCIInput{
 		Name:          "Broken",
 		Subdomain:     "broken",
 		Image:         "ollin/broken:latest",

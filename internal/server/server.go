@@ -60,23 +60,20 @@ func NewWithDeps(pool *pgxpool.Pool, cfg config.Config, deps Deps) http.Handler 
 	mux.HandleFunc("DELETE /api/admin/members/{id}", authHandler.DeleteMember)
 	mux.HandleFunc("POST /api/admin/members/{id}/reset-auth", authHandler.ResetMemberAuth)
 
-	requireAuth := func(w http.ResponseWriter, r *http.Request) (apps.Actor, bool) {
+	requireAuth := func(w http.ResponseWriter, r *http.Request) bool {
+		_, ok := authHandler.RequireAuthenticated(w, r)
+		return ok
+	}
+	requireAdmin := func(w http.ResponseWriter, r *http.Request) bool {
 		m, ok := authHandler.RequireAuthenticated(w, r)
 		if !ok {
-			return apps.Actor{}, false
+			return false
 		}
-		return apps.Actor{ID: m.ID, Username: m.Username, IsAdmin: m.Role == auth.RoleAdmin}, true
-	}
-	requireAdmin := func(w http.ResponseWriter, r *http.Request) (apps.Actor, bool) {
-		actor, ok := requireAuth(w, r)
-		if !ok {
-			return apps.Actor{}, false
-		}
-		if !actor.IsAdmin {
+		if m.Role != auth.RoleAdmin {
 			http.Error(w, `{"error":"admin role required"}`, http.StatusForbidden)
-			return apps.Actor{}, false
+			return false
 		}
-		return actor, true
+		return true
 	}
 	mux.HandleFunc("GET /api/apps", withSubdomainCORS(cfg, appsMgr.LauncherListHandler(requireAuth)))
 	mux.HandleFunc("GET /api/apps/{id}/icon", appsMgr.AppIconHandler(requireAuth))
