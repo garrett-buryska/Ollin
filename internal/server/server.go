@@ -1,6 +1,8 @@
 package server
 
 import (
+	"crypto/sha256"
+	"fmt"
 	"io/fs"
 	"net/http"
 	"net/url"
@@ -146,8 +148,19 @@ func launcherScriptHandler() http.HandlerFunc {
 			http.NotFound(w, r)
 			return
 		}
+		sum := sha256.Sum256(data)
+		etag := fmt.Sprintf("\"%x\"", sum[:16])
 		w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
-		w.Header().Set("Cache-Control", "no-cache")
+		w.Header().Set("Cache-Control", "no-cache, must-revalidate")
+		w.Header().Set("ETag", etag)
+		if match := strings.TrimSpace(r.Header.Get("If-None-Match")); match != "" {
+			for _, candidate := range strings.Split(match, ",") {
+				if strings.TrimSpace(candidate) == etag {
+					w.WriteHeader(http.StatusNotModified)
+					return
+				}
+			}
+		}
 		_, _ = w.Write(data)
 	}
 }

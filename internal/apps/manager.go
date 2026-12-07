@@ -483,6 +483,7 @@ func namedVolumeFromBind(bind string) string {
 
 // ReconcileRoutes idempotently upserts Caddy routes for all running Apps.
 func (m *Manager) ReconcileRoutes(ctx context.Context) error {
+	m.syncCatalogIcons(ctx)
 	if m.caddy == nil {
 		return nil
 	}
@@ -624,7 +625,81 @@ func (m *Manager) Update(ctx context.Context, appID string) (App, error) {
 		return App{}, fmt.Errorf("%w: update failed (restored previous container): %v", errOrchestration, err)
 	}
 
+	updated = m.refreshAppMetadataFromSource(ctx, updated)
 	return updated, nil
+}
+
+func (m *Manager) syncCatalogIcons(ctx context.Context) {
+	if m.pool == nil {
+		return
+	}
+	entries, err := m.LoadCatalog(ctx)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		if entry.Slug == "" || entry.Icon == "" {
+			continue
+		}
+		_, _ = m.pool.Exec(ctx, `
+			UPDATE installed_apps
+			SET icon = $2, updated_at = now()
+			WHERE source_type = 'catalog' AND slug = $1 AND icon = '' AND icon_content_type = ''`,
+			entry.Slug, entry.Icon,
+		)
+	}
+}
+
+func (m *Manager) refreshAppMetadataFromSource(ctx context.Context, app App) App {
+	if m.pool == nil {
+		return app
+	}
+	var icon, version, description string
+	switch SourceType(app.SourceType) {
+	case SourceTypeCatalog:
+		entries, err := m.LoadCatalog(ctx)
+		if err != nil {
+			return app
+		}
+		for _, entry := range entries {
+			if entry.Slug == app.Slug {
+				icon = entry.Icon
+				version = entry.Version
+				description = entry.Description
+				break
+			}
+		}
+	case SourceTypeManifest:
+		if app.ManifestURL == "" {
+			return app
+		}
+		manifest, _, err := m.ResolveAndFetchManifest(ctx, app.ManifestURL)
+		if err != nil {
+			return app
+		}
+		icon = manifest.Icon
+		version = manifest.Version
+		description = manifest.Description
+	default:
+		return app
+	}
+
+	if icon == "" && version == "" && description == "" {
+		return app
+	}
+	row := m.pool.QueryRow(ctx, `
+		UPDATE installed_apps
+		SET icon = CASE WHEN icon_content_type = '' AND $2 <> '' THEN $2 ELSE icon END,
+		    version = CASE WHEN $3 <> '' THEN $3 ELSE version END,
+		    description = CASE WHEN $4 <> '' THEN $4 ELSE description END,
+		    updated_at = now()
+		WHERE id = $1
+		RETURNING `+appColumns, app.ID, icon, version, description)
+	refreshed, err := m.scanApp(row)
+	if err != nil {
+		return app
+	}
+	return refreshed
 }
 
 // UpdateOutcome represents the per-App result status of UpdateAll.

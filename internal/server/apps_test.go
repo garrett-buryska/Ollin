@@ -372,6 +372,49 @@ func TestReconcileAppRoutesOnStartup(t *testing.T) {
 	}
 }
 
+func TestSyncCatalogIconsOnStartup(t *testing.T) {
+	docker := &fakeDockerClient{}
+	caddy := &fakeCaddyClient{}
+	handler, pool, mgr := setupTestAppsServer(t, docker, caddy)
+	_, _, adminCookie := enrollAdminTOTP(t, handler)
+
+	// Attach Notes from the bundled Catalog, then simulate an older DB row with empty icon.
+	body, _ := json.Marshal(map[string]any{"slug": "notes"})
+	req := httptest.NewRequest(http.MethodPost, "/api/admin/apps/catalog", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.AddCookie(adminCookie)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("catalog attach status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+
+	if _, err := pool.Exec(context.Background(), `UPDATE installed_apps SET icon = '' WHERE slug = 'notes'`); err != nil {
+		t.Fatalf("clear icon: %v", err)
+	}
+
+	if err := mgr.ReconcileRoutes(context.Background()); err != nil {
+		t.Fatalf("ReconcileRoutes: %v", err)
+	}
+
+	listReq := httptest.NewRequest(http.MethodGet, "/api/apps", nil)
+	listReq.AddCookie(adminCookie)
+	listRec := httptest.NewRecorder()
+	handler.ServeHTTP(listRec, listReq)
+	if listRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/apps status = %d", listRec.Code)
+	}
+	var resp struct {
+		Apps []apps.App `json:"apps"`
+	}
+	if err := json.Unmarshal(listRec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode GET /api/apps: %v", err)
+	}
+	if len(resp.Apps) != 1 || resp.Apps[0].Icon != "/icon.svg" || resp.Apps[0].IconURL != "https://notes.example.com/icon.svg" {
+		t.Fatalf("expected backfilled icon=/icon.svg and icon_url, got %+v", resp.Apps)
+	}
+}
+
 func TestAttachAppPostgresProvisioningAndIsolation(t *testing.T) {
 	docker := &fakeDockerClient{}
 	caddy := &fakeCaddyClient{}

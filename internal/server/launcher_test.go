@@ -31,12 +31,27 @@ func TestLauncherScriptServed(t *testing.T) {
 	if !strings.Contains(ct, "javascript") {
 		t.Fatalf("Content-Type = %q, want javascript", ct)
 	}
+	if cc := rec.Header().Get("Cache-Control"); cc != "no-cache, must-revalidate" {
+		t.Fatalf("Cache-Control = %q, want no-cache, must-revalidate", cc)
+	}
+	etag := rec.Header().Get("ETag")
+	if etag == "" {
+		t.Fatalf("expected non-empty ETag header on GET /launcher.js")
+	}
 	body := rec.Body.String()
 	if !strings.Contains(body, "ollin-app-launcher") {
 		t.Fatalf("GET /launcher.js body does not register ollin-app-launcher")
 	}
 	if !strings.Contains(body, "attachShadow") {
 		t.Fatalf("GET /launcher.js body does not use Shadow DOM (attachShadow)")
+	}
+
+	condReq := httptest.NewRequest(http.MethodGet, "/launcher.js", nil)
+	condReq.Header.Set("If-None-Match", etag)
+	condRec := httptest.NewRecorder()
+	handler.ServeHTTP(condRec, condReq)
+	if condRec.Code != http.StatusNotModified {
+		t.Fatalf("conditional GET /launcher.js status = %d, want 304", condRec.Code)
 	}
 }
 
