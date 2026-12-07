@@ -601,7 +601,7 @@ export class OllinAppLauncherElement extends HTMLElement {
   }
 
   private createHomeTile(href: string): HTMLAnchorElement {
-    return this.createTile(href, "home", "Home", createHomeIcon());
+    return this.createTile(href, "home", "Ollin Core", createHomeIcon());
   }
 
   private createAppTile(app: LauncherApp): HTMLAnchorElement {
@@ -674,19 +674,55 @@ function createNineDotIcon(): SVGSVGElement {
 function createHomeIcon(): SVGSVGElement {
   const ns = "http://www.w3.org/2000/svg";
   const svg = document.createElementNS(ns, "svg");
-  svg.setAttribute("width", "20");
-  svg.setAttribute("height", "20");
-  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("width", "40");
+  svg.setAttribute("height", "40");
+  svg.setAttribute("viewBox", "0 0 64 64");
   svg.setAttribute("fill", "none");
-  svg.setAttribute("stroke", "currentColor");
-  svg.setAttribute("stroke-width", "2");
-  svg.setAttribute("stroke-linecap", "round");
-  svg.setAttribute("stroke-linejoin", "round");
   svg.setAttribute("aria-hidden", "true");
 
-  const path = document.createElementNS(ns, "path");
-  path.setAttribute("d", "M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z");
-  svg.appendChild(path);
+  const bg = document.createElementNS(ns, "rect");
+  bg.setAttribute("width", "64");
+  bg.setAttribute("height", "64");
+  bg.setAttribute("rx", "14");
+  bg.setAttribute("fill", "#1C1917");
+  svg.appendChild(bg);
+
+  const border = document.createElementNS(ns, "rect");
+  border.setAttribute("x", "0.75");
+  border.setAttribute("y", "0.75");
+  border.setAttribute("width", "62.5");
+  border.setAttribute("height", "62.5");
+  border.setAttribute("rx", "13.25");
+  border.setAttribute("stroke", "#44403C");
+  border.setAttribute("stroke-width", "1.5");
+  svg.appendChild(border);
+
+  const house = document.createElementNS(ns, "path");
+  house.setAttribute("d", "M15 30L32 15L49 30V46C49 48.2091 47.2091 50 45 50H19C16.7909 50 15 48.2091 15 46V30Z");
+  house.setAttribute("fill", "#FAFAF9");
+  svg.appendChild(house);
+
+  const arc1 = document.createElementNS(ns, "path");
+  arc1.setAttribute("d", "M24.2 34.5C25 30.2 28.8 27.2 33.2 27.8C35.2 28.1 37 29.1 38.2 30.6");
+  arc1.setAttribute("stroke", "#EA580C");
+  arc1.setAttribute("stroke-width", "3.25");
+  arc1.setAttribute("stroke-linecap", "round");
+  svg.appendChild(arc1);
+
+  const arc2 = document.createElementNS(ns, "path");
+  arc2.setAttribute("d", "M39.8 37.5C39 41.8 35.2 44.8 30.8 44.2C28.8 43.9 27 42.9 25.8 41.4");
+  arc2.setAttribute("stroke", "#EA580C");
+  arc2.setAttribute("stroke-width", "3.25");
+  arc2.setAttribute("stroke-linecap", "round");
+  svg.appendChild(arc2);
+
+  const hub = document.createElementNS(ns, "circle");
+  hub.setAttribute("cx", "32");
+  hub.setAttribute("cy", "36");
+  hub.setAttribute("r", "3.25");
+  hub.setAttribute("fill", "#F97316");
+  svg.appendChild(hub);
+
   return svg;
 }
 

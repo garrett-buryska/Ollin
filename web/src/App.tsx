@@ -174,7 +174,10 @@ export default function App() {
     return (
       <main className="flex min-h-screen items-center justify-center bg-stone-50 px-4">
         <section className="w-full max-w-sm rounded-2xl border border-stone-200 bg-white p-8 shadow-sm">
-          <h1 className="text-2xl font-semibold tracking-tight text-stone-900">Ollin</h1>
+          <div className="flex items-center gap-3">
+            <img src="/icon.svg" alt="" className="h-9 w-9 rounded-lg" />
+            <h1 className="text-2xl font-semibold tracking-tight text-stone-900">Ollin</h1>
+          </div>
           <p className="mt-1 text-sm text-stone-600">Sign in to your Household homeserver</p>
 
           <form onSubmit={handleLogin} className="mt-6 space-y-4">
@@ -323,6 +326,7 @@ export default function App() {
       <header className="border-b border-stone-200 bg-white">
         <div className="mx-auto flex max-w-5xl items-center justify-between px-6 py-4">
           <div className="flex items-center gap-3">
+            <img src="/icon.svg" alt="" className="h-7 w-7 rounded-lg" />
             <span className="text-lg font-semibold tracking-tight">Ollin</span>
             <span className="rounded-full bg-stone-100 px-2.5 py-0.5 text-xs font-medium text-stone-700">
               Household
