@@ -4,7 +4,6 @@ import { validateRedirectUrl } from "./lib/redirect";
 import { loginWithPasskey } from "./lib/webauthn";
 import { HouseholdAdmin } from "./components/HouseholdAdmin";
 import { InviteOnboarding } from "./components/InviteOnboarding";
-import { AuditLogView } from "./components/AuditLogView";
 import { AppsAdmin, AttachedApp } from "./components/AppsAdmin";
 import {
   AuthStatus,
@@ -17,7 +16,7 @@ import {
 export default function App() {
   const [member, setMember] = useState<Member | null>(null);
   const [authStatus, setAuthStatus] = useState<AuthStatus | null>(null);
-  const [view, setView] = useState<"home" | "apps" | "security" | "household" | "audit">("home");
+  const [view, setView] = useState<"home" | "apps" | "security" | "household">("home");
   const [launcherApps, setLauncherApps] = useState<AttachedApp[]>([]);
   const [inviteToken, setInviteToken] = useState<string | null>(() => {
     const match = window.location.pathname.match(/^\/invite\/([^/]+)$/);
@@ -333,13 +332,6 @@ export default function App() {
             <span className="text-sm text-stone-600">
               {member.username} ({member.role})
             </span>
-            <button
-              type="button"
-              onClick={() => setView("audit")}
-              className="rounded-lg border border-stone-300 px-3 py-1.5 text-sm font-medium text-stone-700 hover:bg-stone-100"
-            >
-              Audit Log
-            </button>
             {member.role === "admin" && (
               <button
                 type="button"
@@ -409,8 +401,6 @@ export default function App() {
           <AppsAdmin onBack={() => setView("home")} />
         ) : view === "household" && member.role === "admin" ? (
           <HouseholdAdmin currentMemberId={member.id} onBack={() => setView("home")} />
-        ) : view === "audit" ? (
-          <AuditLogView currentMemberRole={member.role} onBack={() => setView("home")} />
         ) : view === "security" ? (
           <SecuritySettingsView onBack={() => setView("home")} />
         ) : (
@@ -421,7 +411,7 @@ export default function App() {
   );
 }
 
-type HomeView = "home" | "apps" | "security" | "household" | "audit";
+type HomeView = "home" | "apps" | "security" | "household";
 
 function AppIcon({ name, iconUrl }: { name: string; iconUrl?: string }) {
   const [failed, setFailed] = useState(false);
@@ -483,12 +473,6 @@ function HomeHub({
             description: "Invite new Members and manage Household accounts.",
             actionLabel: "Manage household",
             view: "household" as const,
-          },
-          {
-            title: "Audit Log",
-            description: "Review security actions and Household Audit Entries.",
-            actionLabel: "View audit",
-            view: "audit" as const,
           },
         ]
       : []),

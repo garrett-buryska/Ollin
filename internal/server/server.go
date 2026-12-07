@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	"github.com/garrett-buryska/ollin/internal/apps"
-	"github.com/garrett-buryska/ollin/internal/audit"
 	"github.com/garrett-buryska/ollin/internal/auth"
 	"github.com/garrett-buryska/ollin/internal/config"
 	"github.com/garrett-buryska/ollin/web"
@@ -29,7 +28,6 @@ func New(pool *pgxpool.Pool, cfg config.Config) http.Handler {
 func NewWithDeps(pool *pgxpool.Pool, cfg config.Config, deps Deps) http.Handler {
 	mux := http.NewServeMux()
 	authHandler := auth.NewHandler(pool, cfg)
-	auditStore := audit.NewStore(pool)
 	appsMgr := deps.Apps
 	if appsMgr == nil {
 		appsMgr = apps.NewDefaultManager(pool, cfg)
@@ -61,13 +59,6 @@ func NewWithDeps(pool *pgxpool.Pool, cfg config.Config, deps Deps) http.Handler 
 	mux.HandleFunc("POST /api/admin/members/{id}/enable", authHandler.EnableMember)
 	mux.HandleFunc("DELETE /api/admin/members/{id}", authHandler.DeleteMember)
 	mux.HandleFunc("POST /api/admin/members/{id}/reset-auth", authHandler.ResetMemberAuth)
-	mux.HandleFunc("GET /api/audit", auditStore.ListHandler(func(w http.ResponseWriter, r *http.Request) (audit.Actor, bool) {
-		m, ok := authHandler.RequireAuthenticated(w, r)
-		if !ok {
-			return audit.Actor{}, false
-		}
-		return audit.Actor{ID: m.ID, IsAdmin: m.Role == auth.RoleAdmin}, true
-	}))
 
 	requireAuth := func(w http.ResponseWriter, r *http.Request) (apps.Actor, bool) {
 		m, ok := authHandler.RequireAuthenticated(w, r)
@@ -116,7 +107,6 @@ func NewWithDeps(pool *pgxpool.Pool, cfg config.Config, deps Deps) http.Handler 
 	mux.HandleFunc("GET /api/admin/apps/{id}/logs", appsMgr.AdminLogsHandler(requireAdmin))
 	mux.HandleFunc("POST /api/admin/apps/reconcile", appsMgr.AdminReconcileHandler(requireAdmin))
 	mux.HandleFunc("GET /api/internal/members", appsMgr.InternalMembersHandler())
-	mux.HandleFunc("POST /api/internal/audit", appsMgr.InternalAuditHandler())
 
 	mux.Handle("/", spaHandler())
 

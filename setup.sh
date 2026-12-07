@@ -185,7 +185,6 @@ POSTGRES_DB=ollin
 
 ADMIN_USERNAME=admin
 ADMIN_PASSWORD=${admin_pass}
-AUDIT_RETENTION_DAYS=90
 
 DOCKER_SOCKET=/var/run/docker.sock
 DOCKER_GID=${docker_gid}

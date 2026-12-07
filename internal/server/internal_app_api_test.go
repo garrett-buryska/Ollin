@@ -9,12 +9,11 @@ import (
 	"testing"
 
 	"github.com/garrett-buryska/ollin/internal/apps"
-	"github.com/garrett-buryska/ollin/internal/audit"
 	"github.com/garrett-buryska/ollin/internal/config"
 	"github.com/garrett-buryska/ollin/internal/server"
 )
 
-func TestInternalAppAPI_TokenInjectionMembersAndAudit(t *testing.T) {
+func TestInternalAppAPI_TokenInjectionAndMembers(t *testing.T) {
 	docker := &fakeDockerClient{}
 	caddy := &fakeCaddyClient{}
 	handler, pool, _ := setupTestAppsServer(t, docker, caddy)
@@ -110,17 +109,6 @@ func TestInternalAppAPI_TokenInjectionMembersAndAudit(t *testing.T) {
 		if rec.Code != http.StatusUnauthorized {
 			t.Fatalf("GET /api/internal/members (%q) status = %d, want 401", authHeader, rec.Code)
 		}
-
-		auditReq := httptest.NewRequest(http.MethodPost, "/api/internal/audit", bytes.NewReader([]byte(`{"action":"note.created"}`)))
-		auditReq.Header.Set("Content-Type", "application/json")
-		if authHeader != "" {
-			auditReq.Header.Set("Authorization", authHeader)
-		}
-		auditRec := httptest.NewRecorder()
-		coreHandler.ServeHTTP(auditRec, auditReq)
-		if auditRec.Code != http.StatusUnauthorized {
-			t.Fatalf("POST /api/internal/audit (%q) status = %d, want 401", authHeader, auditRec.Code)
-		}
 	}
 
 	// Valid token returns active Household Members only (admin and alice, not disabled bob).
@@ -145,72 +133,6 @@ func TestInternalAppAPI_TokenInjectionMembersAndAudit(t *testing.T) {
 	}
 	if membersResp.Members[1].ID != aliceID || membersResp.Members[1].Username != "alice" || membersResp.Members[1].Role != "member" {
 		t.Fatalf("second member = %+v, want alice (%s)", membersResp.Members[1], aliceID)
-	}
-
-	// Invalid audit payloads return 400.
-	for _, badBody := range []string{
-		`{}`,
-		`{"action":"spoofed","category":"security"}`,
-		`{"action":"note.shared","actor_id":"00000000-0000-0000-0000-000000000000"}`,
-	} {
-		req := httptest.NewRequest(http.MethodPost, "/api/internal/audit", bytes.NewReader([]byte(badBody)))
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("Authorization", "Bearer "+appToken)
-		rec := httptest.NewRecorder()
-		coreHandler.ServeHTTP(rec, req)
-		if rec.Code != http.StatusBadRequest {
-			t.Fatalf("POST /api/internal/audit (%s) status = %d, want 400: %s", badBody, rec.Code, rec.Body.String())
-		}
-	}
-
-	// Valid audit submission attributed to alice and the calling App.
-	auditBody, _ := json.Marshal(map[string]any{
-		"actor_id":     aliceID,
-		"action":       "note.shared",
-		"target_type":  "note",
-		"target_id":    "note-42",
-		"target_label": "Grocery List",
-		"visibility":   "household",
-		"metadata":     map[string]any{"shared_with": "household"},
-	})
-	postAuditReq := httptest.NewRequest(http.MethodPost, "/api/internal/audit", bytes.NewReader(auditBody))
-	postAuditReq.Header.Set("Content-Type", "application/json")
-	postAuditReq.Header.Set("Authorization", "Bearer "+appToken)
-	postAuditRec := httptest.NewRecorder()
-	coreHandler.ServeHTTP(postAuditRec, postAuditReq)
-	if postAuditRec.Code != http.StatusCreated {
-		t.Fatalf("POST /api/internal/audit status = %d, body = %s", postAuditRec.Code, postAuditRec.Body.String())
-	}
-
-	// Verify the Audit Entry appears in GET /api/audit with App and actor attribution.
-	listAuditReq := httptest.NewRequest(http.MethodGet, "/api/audit?app_slug=notes", nil)
-	listAuditReq.AddCookie(adminCookie)
-	listAuditRec := httptest.NewRecorder()
-	coreHandler.ServeHTTP(listAuditRec, listAuditReq)
-	if listAuditRec.Code != http.StatusOK {
-		t.Fatalf("GET /api/audit status = %d: %s", listAuditRec.Code, listAuditRec.Body.String())
-	}
-	var auditList struct {
-		Entries []audit.Entry `json:"entries"`
-	}
-	if err := json.Unmarshal(listAuditRec.Body.Bytes(), &auditList); err != nil {
-		t.Fatalf("decode audit list: %v", err)
-	}
-	if len(auditList.Entries) != 1 {
-		t.Fatalf("audit entries len = %d, want 1", len(auditList.Entries))
-	}
-	entry := auditList.Entries[0]
-	if entry.AppSlug != "notes" || entry.Category != audit.CategoryApp || entry.Action != "note.shared" {
-		t.Fatalf("unexpected entry = %+v", entry)
-	}
-	if entry.ActorID == nil || *entry.ActorID != aliceID || entry.ActorUsername != "alice" {
-		t.Fatalf("unexpected actor on entry = %+v", entry)
-	}
-	if entry.TargetType != "note" || entry.TargetID != "note-42" || entry.TargetLabel != "Grocery List" || entry.Visibility != "household" {
-		t.Fatalf("unexpected target fields on entry = %+v", entry)
-	}
-	if entry.Metadata["app_slug"] != "notes" || entry.Metadata["app_id"] != attached.App.ID {
-		t.Fatalf("expected app attribution in metadata, got %+v", entry.Metadata)
 	}
 
 	// Detaching the App invalidates its token.

@@ -134,7 +134,7 @@ func setupTestAppsServer(t *testing.T, docker apps.DockerClient, caddy apps.Cadd
 	if err := db.Migrate(ctx, pool); err != nil {
 		t.Fatalf("migrate test db: %v", err)
 	}
-	if _, err := pool.Exec(ctx, "TRUNCATE TABLE installed_apps, audit_entries, invites, webauthn_challenges, sessions, members RESTART IDENTITY CASCADE"); err != nil {
+	if _, err := pool.Exec(ctx, "TRUNCATE TABLE installed_apps, invites, webauthn_challenges, sessions, members RESTART IDENTITY CASCADE"); err != nil {
 		t.Fatalf("truncate tables: %v", err)
 	}
 
@@ -454,18 +454,6 @@ func TestAttachAppPostgresProvisioningAndIsolation(t *testing.T) {
 			t.Fatalf("notes role must not be able to connect to ollin_app_calendar")
 		}
 	}
-
-	// Verify admin.app.attach audit entry was recorded.
-	auditReq := httptest.NewRequest(http.MethodGet, "/api/audit?action=admin.app.attach", nil)
-	auditReq.AddCookie(adminCookie)
-	auditRec := httptest.NewRecorder()
-	handler.ServeHTTP(auditRec, auditReq)
-	if auditRec.Code != http.StatusOK {
-		t.Fatalf("GET /api/audit status = %d", auditRec.Code)
-	}
-	if !strings.Contains(auditRec.Body.String(), "admin.app.attach") || !strings.Contains(auditRec.Body.String(), "notes") {
-		t.Fatalf("expected admin.app.attach audit entry in %s", auditRec.Body.String())
-	}
 }
 
 func TestDetachAppPreservesDataByDefaultAndDeletesWhenRequested(t *testing.T) {
@@ -588,18 +576,6 @@ func TestDetachAppPreservesDataByDefaultAndDeletesWhenRequested(t *testing.T) {
 	if roleExists {
 		t.Fatalf("expected ollin_app_notes role to be dropped when delete_data=true")
 	}
-
-	// Verify admin.app.detach audit entries were recorded.
-	auditReq := httptest.NewRequest(http.MethodGet, "/api/audit?action=admin.app.detach", nil)
-	auditReq.AddCookie(adminCookie)
-	auditRec := httptest.NewRecorder()
-	handler.ServeHTTP(auditRec, auditReq)
-	if auditRec.Code != http.StatusOK {
-		t.Fatalf("GET /api/audit status = %d", auditRec.Code)
-	}
-	if !strings.Contains(auditRec.Body.String(), "admin.app.detach") {
-		t.Fatalf("expected admin.app.detach audit entry in %s", auditRec.Body.String())
-	}
 }
 
 func TestAppLifecycleStartStopRestart(t *testing.T) {
@@ -697,17 +673,6 @@ func TestAppLifecycleStartStopRestart(t *testing.T) {
 	if len(caddy.upserted) != 3 {
 		t.Fatalf("caddy upserted count = %d, want 3", len(caddy.upserted))
 	}
-
-	// Verify audit entries for stop, start, restart.
-	for _, action := range []string{"admin.app.stop", "admin.app.start", "admin.app.restart"} {
-		auditReq := httptest.NewRequest(http.MethodGet, "/api/audit?action="+action, nil)
-		auditReq.AddCookie(adminCookie)
-		auditRec := httptest.NewRecorder()
-		handler.ServeHTTP(auditRec, auditReq)
-		if auditRec.Code != http.StatusOK || !strings.Contains(auditRec.Body.String(), action) {
-			t.Fatalf("expected %s audit entry, got status=%d body=%s", action, auditRec.Code, auditRec.Body.String())
-		}
-	}
 }
 
 func TestAppUpdateRepullsAndPreservesData(t *testing.T) {
@@ -804,15 +769,6 @@ func TestAppUpdateRepullsAndPreservesData(t *testing.T) {
 	if err != nil || val != "persist-across-update" {
 		t.Fatalf("expected 'persist-across-update', got %q (err=%v)", val, err)
 	}
-
-	// Verify admin.app.update audit entry.
-	auditReq := httptest.NewRequest(http.MethodGet, "/api/audit?action=admin.app.update", nil)
-	auditReq.AddCookie(adminCookie)
-	auditRec := httptest.NewRecorder()
-	handler.ServeHTTP(auditRec, auditReq)
-	if auditRec.Code != http.StatusOK || !strings.Contains(auditRec.Body.String(), "admin.app.update") {
-		t.Fatalf("expected admin.app.update audit entry, got status=%d body=%s", auditRec.Code, auditRec.Body.String())
-	}
 }
 
 func TestAppUpdateEnvConfig(t *testing.T) {
@@ -880,18 +836,6 @@ func TestAppUpdateEnvConfig(t *testing.T) {
 	joinedEnv := strings.Join(docker.createdSpecs[1].Env, "\n")
 	if !strings.Contains(joinedEnv, "FOO=new") || !strings.Contains(joinedEnv, "ADDED=secret-val") || strings.Contains(joinedEnv, "REMOVE_ME") {
 		t.Fatalf("recreated env = %v", docker.createdSpecs[1].Env)
-	}
-
-	// Verify admin.app.env_update audit entry (and secret value is not logged).
-	auditReq := httptest.NewRequest(http.MethodGet, "/api/audit?action=admin.app.env_update", nil)
-	auditReq.AddCookie(adminCookie)
-	auditRec := httptest.NewRecorder()
-	handler.ServeHTTP(auditRec, auditReq)
-	if auditRec.Code != http.StatusOK || !strings.Contains(auditRec.Body.String(), "admin.app.env_update") {
-		t.Fatalf("expected admin.app.env_update audit entry, got status=%d body=%s", auditRec.Code, auditRec.Body.String())
-	}
-	if strings.Contains(auditRec.Body.String(), "secret-val") {
-		t.Fatalf("audit entry should not leak env values: %s", auditRec.Body.String())
 	}
 }
 
@@ -983,15 +927,6 @@ func TestAppStatusLogsAndManualReconcile(t *testing.T) {
 	}
 	if len(caddy.upserted) != 1 || caddy.upserted[0].Host != "whoami.example.com" {
 		t.Fatalf("caddy upserted after reconcile = %+v", caddy.upserted)
-	}
-
-	// Verify admin.app.reconcile audit entry.
-	auditReq := httptest.NewRequest(http.MethodGet, "/api/audit?action=admin.app.reconcile", nil)
-	auditReq.AddCookie(adminCookie)
-	auditRec := httptest.NewRecorder()
-	handler.ServeHTTP(auditRec, auditReq)
-	if auditRec.Code != http.StatusOK || !strings.Contains(auditRec.Body.String(), "admin.app.reconcile") {
-		t.Fatalf("expected admin.app.reconcile audit entry, got status=%d body=%s", auditRec.Code, auditRec.Body.String())
 	}
 }
 
@@ -1254,7 +1189,7 @@ func TestAppUpdateRestoresPreviousContainerOnHealthcheckFailure(t *testing.T) {
 	}
 }
 
-func TestAppRollbackRevertsContainerReconcilesAndAudits(t *testing.T) {
+func TestAppRollbackRevertsContainerAndReconciles(t *testing.T) {
 	docker := newPreUpdateNotesDocker()
 	caddy := &fakeCaddyClient{}
 	handler, _, _ := setupTestAppsServer(t, docker, caddy)
@@ -1300,14 +1235,6 @@ func TestAppRollbackRevertsContainerReconcilesAndAudits(t *testing.T) {
 	}
 	if len(caddy.upserted) != 1 {
 		t.Fatalf("expected caddy route reconciled, got %+v", caddy.upserted)
-	}
-
-	auditReq := httptest.NewRequest(http.MethodGet, "/api/audit?action=admin.app.rollback", nil)
-	auditReq.AddCookie(adminCookie)
-	auditRec := httptest.NewRecorder()
-	handler.ServeHTTP(auditRec, auditReq)
-	if auditRec.Code != http.StatusOK || !strings.Contains(auditRec.Body.String(), "admin.app.rollback") {
-		t.Fatalf("expected admin.app.rollback audit entry, got status=%d body=%s", auditRec.Code, auditRec.Body.String())
 	}
 }
 

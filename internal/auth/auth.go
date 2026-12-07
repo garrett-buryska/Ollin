@@ -13,7 +13,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/garrett-buryska/ollin/internal/audit"
 	"github.com/garrett-buryska/ollin/internal/config"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -55,14 +54,13 @@ type Member struct {
 
 // Handler serves authentication HTTP endpoints.
 type Handler struct {
-	pool  *pgxpool.Pool
-	cfg   config.Config
-	audit *audit.Store
+	pool *pgxpool.Pool
+	cfg  config.Config
 }
 
 // NewHandler creates an auth Handler.
 func NewHandler(pool *pgxpool.Pool, cfg config.Config) *Handler {
-	return &Handler{pool: pool, cfg: cfg, audit: audit.NewStore(pool)}
+	return &Handler{pool: pool, cfg: cfg}
 }
 
 // Login authenticates a Member by username and password and sets a session cookie.
@@ -85,7 +83,6 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 		WHERE username = $1 AND disabled_at IS NULL
 	`, strings.TrimSpace(req.Username)).Scan(&member.ID, &member.Username, &member.Role, &passwordHash, &totpEnrolled)
 	if errors.Is(err, pgx.ErrNoRows) {
-		h.recordSecurityAudit(r.Context(), nil, strings.TrimSpace(req.Username), "auth.login.failed", "member", "", strings.TrimSpace(req.Username), nil)
 		writeJSONError(w, http.StatusUnauthorized, "invalid credentials")
 		return
 	}
@@ -95,7 +92,6 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := bcrypt.CompareHashAndPassword([]byte(passwordHash), []byte(req.Password)); err != nil {
-		h.recordSecurityAudit(r.Context(), &member, member.Username, "auth.login.failed", "member", member.ID, member.Username, nil)
 		writeJSONError(w, http.StatusUnauthorized, "invalid credentials")
 		return
 	}
@@ -121,7 +117,6 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 	}
 
 	h.setSessionCookie(w, r, rawToken, expiresAt, int(pendingSessionDuration.Seconds()))
-	h.recordSecurityAudit(r.Context(), &member, member.Username, "auth.login.success", "member", member.ID, member.Username, map[string]any{"method": "password"})
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status": state,
@@ -332,7 +327,6 @@ func (h *Handler) TOTPEnrollVerify(w http.ResponseWriter, r *http.Request) {
 	}
 
 	h.setSessionCookie(w, r, info.RawToken, expiresAt, int(sessionDuration.Seconds()))
-	h.recordSecurityAudit(r.Context(), &info.Member, info.Member.Username, "auth.totp.enrolled", "member", info.Member.ID, info.Member.Username, nil)
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":         SessionAuthenticated,
@@ -394,7 +388,6 @@ func (h *Handler) TOTPVerify(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if !verified {
-		h.recordSecurityAudit(r.Context(), &info.Member, info.Member.Username, "auth.login.failed", "member", info.Member.ID, info.Member.Username, map[string]any{"method": "totp"})
 		writeJSONError(w, http.StatusUnauthorized, "invalid verification code")
 		return
 	}
@@ -408,7 +401,6 @@ func (h *Handler) TOTPVerify(w http.ResponseWriter, r *http.Request) {
 	}
 
 	h.setSessionCookie(w, r, info.RawToken, expiresAt, int(sessionDuration.Seconds()))
-	h.recordSecurityAudit(r.Context(), &info.Member, info.Member.Username, "auth.totp.verified", "member", info.Member.ID, info.Member.Username, map[string]any{"used_recovery_code": usedRecoveryCode})
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":             SessionAuthenticated,
@@ -475,8 +467,6 @@ func (h *Handler) TOTPRotateConfirm(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusInternalServerError, "failed to rotate TOTP secret")
 		return
 	}
-
-	h.recordSecurityAudit(r.Context(), &info.Member, info.Member.Username, "auth.totp.rotated", "member", info.Member.ID, info.Member.Username, nil)
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"recovery_codes": codes,
@@ -614,16 +604,7 @@ func normalizeRecoveryCode(code string) string {
 // Logout invalidates the current session in PostgreSQL and clears the session cookie.
 func (h *Handler) Logout(w http.ResponseWriter, r *http.Request) {
 	if cookie, err := r.Cookie(SessionCookieName); err == nil && cookie.Value != "" {
-		var member Member
-		err := h.pool.QueryRow(r.Context(), `
-			DELETE FROM sessions s
-			USING members m
-			WHERE s.token_hash = $1 AND m.id = s.member_id
-			RETURNING m.id::text, m.username, m.role
-		`, hashToken(cookie.Value)).Scan(&member.ID, &member.Username, &member.Role)
-		if err == nil && member.ID != "" {
-			h.recordSecurityAudit(r.Context(), &member, member.Username, "auth.logout", "member", member.ID, member.Username, nil)
-		}
+		_, _ = h.pool.Exec(r.Context(), `DELETE FROM sessions WHERE token_hash = $1`, hashToken(cookie.Value))
 	}
 
 	h.setSessionCookie(w, r, "", time.Unix(0, 0), -1)
@@ -654,35 +635,8 @@ func (h *Handler) RevokeOtherSessions(w http.ResponseWriter, r *http.Request) {
 	}
 
 	revoked := tag.RowsAffected()
-	h.recordSecurityAudit(r.Context(), &member, member.Username, "auth.sessions_revoked_others", "member", member.ID, member.Username, map[string]any{
-		"revoked_count": revoked,
-	})
 
 	writeJSON(w, http.StatusOK, map[string]any{"revoked_count": revoked})
-}
-
-func (h *Handler) recordSecurityAudit(ctx context.Context, actor *Member, actorUsername, action, targetType, targetID, targetLabel string, meta map[string]any) {
-	if h.audit == nil {
-		return
-	}
-	var actorID *string
-	if actor != nil && actor.ID != "" {
-		id := actor.ID
-		actorID = &id
-		if actorUsername == "" {
-			actorUsername = actor.Username
-		}
-	}
-	_ = h.audit.Record(ctx, audit.Input{
-		ActorID:       actorID,
-		ActorUsername: actorUsername,
-		Category:      audit.CategorySecurity,
-		Action:        action,
-		TargetType:    targetType,
-		TargetID:      targetID,
-		TargetLabel:   targetLabel,
-		Metadata:      meta,
-	})
 }
 
 func (h *Handler) setSessionCookie(w http.ResponseWriter, r *http.Request, value string, expires time.Time, maxAge int) {

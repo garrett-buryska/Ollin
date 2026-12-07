@@ -77,12 +77,12 @@ func (h *Handler) DisableMember(w http.ResponseWriter, r *http.Request) {
 	}
 	defer func() { _ = tx.Rollback(r.Context()) }()
 
-	var targetUsername string
+	var matchedID string
 	err = tx.QueryRow(r.Context(), `
 		UPDATE members SET disabled_at = now(), updated_at = now()
 		WHERE id = $1
-		RETURNING username
-	`, targetID).Scan(&targetUsername)
+		RETURNING id
+	`, targetID).Scan(&matchedID)
 	if err != nil {
 		handleMemberLookupError(w, err)
 		return
@@ -98,31 +98,27 @@ func (h *Handler) DisableMember(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	h.recordSecurityAudit(r.Context(), &info.Member, info.Member.Username, "admin.member.disabled", "member", targetID, targetUsername, nil)
-
 	w.WriteHeader(http.StatusNoContent)
 }
 
 // EnableMember re-enables a disabled Member.
 func (h *Handler) EnableMember(w http.ResponseWriter, r *http.Request) {
-	info, ok := h.requireAdmin(w, r)
+	_, ok := h.requireAdmin(w, r)
 	if !ok {
 		return
 	}
 
 	targetID := r.PathValue("id")
-	var targetUsername string
+	var matchedID string
 	err := h.pool.QueryRow(r.Context(), `
 		UPDATE members SET disabled_at = NULL, updated_at = now()
 		WHERE id = $1
-		RETURNING username
-	`, targetID).Scan(&targetUsername)
+		RETURNING id
+	`, targetID).Scan(&matchedID)
 	if err != nil {
 		handleMemberLookupError(w, err)
 		return
 	}
-
-	h.recordSecurityAudit(r.Context(), &info.Member, info.Member.Username, "admin.member.enabled", "member", targetID, targetUsername, nil)
 
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -140,21 +136,19 @@ func (h *Handler) DeleteMember(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var targetUsername string
-	err := h.pool.QueryRow(r.Context(), `DELETE FROM members WHERE id = $1 RETURNING username`, targetID).Scan(&targetUsername)
+	var matchedID string
+	err := h.pool.QueryRow(r.Context(), `DELETE FROM members WHERE id = $1 RETURNING id`, targetID).Scan(&matchedID)
 	if err != nil {
 		handleMemberLookupError(w, err)
 		return
 	}
-
-	h.recordSecurityAudit(r.Context(), &info.Member, info.Member.Username, "admin.member.deleted", "member", targetID, targetUsername, nil)
 
 	w.WriteHeader(http.StatusNoContent)
 }
 
 // ResetMemberAuth clears a Member's TOTP secret, recovery codes, passkeys, and active sessions.
 func (h *Handler) ResetMemberAuth(w http.ResponseWriter, r *http.Request) {
-	info, ok := h.requireAdmin(w, r)
+	_, ok := h.requireAdmin(w, r)
 	if !ok {
 		return
 	}
@@ -168,8 +162,8 @@ func (h *Handler) ResetMemberAuth(w http.ResponseWriter, r *http.Request) {
 	}
 	defer func() { _ = tx.Rollback(r.Context()) }()
 
-	var targetUsername string
-	if err := tx.QueryRow(r.Context(), `SELECT username FROM members WHERE id = $1`, targetID).Scan(&targetUsername); err != nil {
+	var matchedID string
+	if err := tx.QueryRow(r.Context(), `SELECT id FROM members WHERE id = $1`, targetID).Scan(&matchedID); err != nil {
 		if err.Error() == "no rows in result set" {
 			writeJSONError(w, http.StatusNotFound, "member not found")
 			return
@@ -187,8 +181,6 @@ func (h *Handler) ResetMemberAuth(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusInternalServerError, "database error")
 		return
 	}
-
-	h.recordSecurityAudit(r.Context(), &info.Member, info.Member.Username, "admin.member.reset_auth", "member", targetID, targetUsername, nil)
 
 	w.WriteHeader(http.StatusNoContent)
 }

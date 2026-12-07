@@ -252,8 +252,6 @@ func (h *Handler) PasskeyRegisterFinish(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	h.recordSecurityAudit(r.Context(), &info.Member, info.Member.Username, "auth.passkey.registered", "passkey", summary.ID, summary.Label, nil)
-
 	writeJSON(w, http.StatusCreated, summary)
 }
 
@@ -320,8 +318,6 @@ func (h *Handler) PasskeyDelete(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusNotFound, "passkey not found")
 		return
 	}
-
-	h.recordSecurityAudit(r.Context(), &info.Member, info.Member.Username, "auth.passkey.deleted", "passkey", id, "", nil)
 
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -414,7 +410,6 @@ func (h *Handler) PasskeyLoginFinish(w http.ResponseWriter, r *http.Request) {
 		return webauthnMember{member: m, credentials: creds}, nil
 	}, sessionData, parsed)
 	if err != nil || verifiedMember == nil || cred == nil {
-		h.recordSecurityAudit(r.Context(), nil, "", "auth.passkey.login.failed", "member", "", "", nil)
 		writeJSONError(w, http.StatusUnauthorized, "passkey authentication failed")
 		return
 	}
@@ -443,7 +438,6 @@ func (h *Handler) PasskeyLoginFinish(w http.ResponseWriter, r *http.Request) {
 	}
 
 	h.setSessionCookie(w, r, rawToken, expiresAt, int(sessionDuration.Seconds()))
-	h.recordSecurityAudit(r.Context(), &matchedMember, matchedMember.Username, "auth.passkey.login.success", "member", matchedMember.ID, matchedMember.Username, nil)
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status": SessionAuthenticated,

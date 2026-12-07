@@ -6,7 +6,6 @@ import (
 	"net/url"
 	"os"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/joho/godotenv"
@@ -24,7 +23,6 @@ type Config struct {
 	TrustProxy         bool
 	AdminUsername      string
 	AdminPassword      string
-	AuditRetentionDays int
 	DockerSocket       string
 	CaddyAdminURL      string
 	CoreInternalURL    string
@@ -35,15 +33,6 @@ type Config struct {
 // Load reads configuration from .env (if present) and environment variables.
 func Load() (Config, error) {
 	_ = godotenv.Load()
-
-	retentionDays := 90
-	if rawRetention := strings.TrimSpace(os.Getenv("AUDIT_RETENTION_DAYS")); rawRetention != "" {
-		parsed, err := strconv.Atoi(rawRetention)
-		if err != nil || parsed < 0 {
-			return Config{}, fmt.Errorf("AUDIT_RETENTION_DAYS must be a non-negative integer")
-		}
-		retentionDays = parsed
-	}
 
 	addr := envOrDefault("ADDR", ":8080")
 	domain := normalizeDomain(os.Getenv("DOMAIN"))
@@ -68,7 +57,6 @@ func Load() (Config, error) {
 		TrustProxy:         strings.EqualFold(os.Getenv("TRUST_PROXY"), "true"),
 		AdminUsername:      os.Getenv("ADMIN_USERNAME"),
 		AdminPassword:      os.Getenv("ADMIN_PASSWORD"),
-		AuditRetentionDays: retentionDays,
 		DockerSocket:       envOrDefault("DOCKER_SOCKET", "/var/run/docker.sock"),
 		CaddyAdminURL:      strings.TrimRight(envOrDefault("CADDY_ADMIN_URL", "http://host.docker.internal:2019"), "/"),
 		CoreInternalURL:    strings.TrimRight(os.Getenv("OLLIN_CORE_URL"), "/"),

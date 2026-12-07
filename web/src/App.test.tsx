@@ -700,7 +700,7 @@ describe("Ollin Auth & Home Shell", () => {
     });
   });
 
-  it("renders <ollin-app-launcher> in the top header across Home, Admin, Security, and Audit views", async () => {
+  it("renders <ollin-app-launcher> in the top header across Home, Admin, and Security views", async () => {
     const fetchMock = vi.fn((input: RequestInfo | URL) => {
       const url = typeof input === "string" ? input : input.toString();
       if (url === "/api/auth/me") {
@@ -726,9 +726,6 @@ describe("Ollin Auth & Home Shell", () => {
       if (url === "/api/auth/passkeys") {
         return Promise.resolve(new Response(JSON.stringify({ passkeys: [] }), { status: 200 }));
       }
-      if (url.startsWith("/api/audit")) {
-        return Promise.resolve(new Response(JSON.stringify({ entries: [] }), { status: 200 }));
-      }
       return Promise.resolve(new Response("{}", { status: 200 }));
     });
     vi.stubGlobal("fetch", fetchMock);
@@ -748,11 +745,6 @@ describe("Ollin Auth & Home Shell", () => {
     // Security view
     await user.click(screen.getByRole("button", { name: /security settings/i }));
     await screen.findByRole("heading", { name: /security settings/i });
-    expect(document.querySelector("header ollin-app-launcher")).not.toBeNull();
-
-    // Audit view
-    await user.click(screen.getByRole("button", { name: /audit log/i }));
-    await screen.findByRole("heading", { name: /audit log/i });
     expect(document.querySelector("header ollin-app-launcher")).not.toBeNull();
   });
 
@@ -829,10 +821,9 @@ describe("Ollin Auth & Home Shell", () => {
     expect(within(coreSection).getByRole("heading", { name: /security settings/i })).toBeInTheDocument();
     expect(within(coreSection).queryByRole("heading", { name: /^apps$/i })).not.toBeInTheDocument();
     expect(within(coreSection).queryByRole("heading", { name: /^household$/i })).not.toBeInTheDocument();
-    expect(within(coreSection).queryByRole("heading", { name: /^audit log$/i })).not.toBeInTheDocument();
   });
 
-  it("renders Admin Core feature cards (Security Settings, Apps, Household, Audit Log) on Home view and navigates to them", async () => {
+  it("renders Admin Core feature cards (Security Settings, Apps, Household) on Home view and navigates to them", async () => {
     const fetchMock = vi.fn((input: RequestInfo | URL) => {
       const url = typeof input === "string" ? input : input.toString();
       if (url === "/api/auth/me") {
@@ -858,9 +849,6 @@ describe("Ollin Auth & Home Shell", () => {
       if (url === "/api/admin/invites" || url === "/api/admin/members") {
         return Promise.resolve(new Response(JSON.stringify({ invites: [], members: [] }), { status: 200 }));
       }
-      if (url.startsWith("/api/audit")) {
-        return Promise.resolve(new Response(JSON.stringify({ entries: [] }), { status: 200 }));
-      }
       if (url === "/api/auth/passkeys") {
         return Promise.resolve(new Response(JSON.stringify({ passkeys: [] }), { status: 200 }));
       }
@@ -877,7 +865,6 @@ describe("Ollin Auth & Home Shell", () => {
     expect(within(coreSection).getByRole("heading", { name: /security settings/i })).toBeInTheDocument();
     expect(within(coreSection).getByRole("heading", { name: /^apps$/i })).toBeInTheDocument();
     expect(within(coreSection).getByRole("heading", { name: /^household$/i })).toBeInTheDocument();
-    expect(within(coreSection).getByRole("heading", { name: /^audit log$/i })).toBeInTheDocument();
 
     // Navigate via Apps feature card
     await user.click(within(coreSection).getByRole("button", { name: /manage apps/i }));

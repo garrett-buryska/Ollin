@@ -47,7 +47,6 @@ POSTGRES_DB=ollin
 
 ADMIN_USERNAME=admin
 ADMIN_PASSWORD=change-me-on-first-login
-AUDIT_RETENTION_DAYS=90
 ```
 
 When `DOMAIN` is set, Ollin automatically derives `ollin.<DOMAIN>` as its primary origin, sets `RP_ID=<DOMAIN>` for suite-wide Passkeys, and scopes SSO session cookies to `.<DOMAIN>`.
@@ -160,4 +159,4 @@ If the **Admin** loses access to their password, 2FA authenticator, or Passkey:
 docker compose --env-file /opt/ollin/.env -f /opt/ollin/compose.yml exec ollin /usr/local/bin/ollin reset-admin
 ```
 
-This resets the Admin's password to `ADMIN_PASSWORD`, clears their 2FA/Passkeys, revokes active sessions, and records a `cli.admin.reset` Audit Entry.
+This resets the Admin's password to `ADMIN_PASSWORD`, clears their 2FA/Passkeys, and revokes active sessions.

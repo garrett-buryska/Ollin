@@ -21,7 +21,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/garrett-buryska/ollin/internal/audit"
 	"github.com/garrett-buryska/ollin/internal/config"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -156,7 +155,6 @@ type Manager struct {
 	cfg                 config.Config
 	docker              DockerClient
 	caddy               CaddyClient
-	audit               *audit.Store
 	HTTP                *http.Client
 	GitHubRawBaseURL    string
 	HealthcheckTimeout  time.Duration
@@ -170,7 +168,6 @@ func NewManager(pool *pgxpool.Pool, cfg config.Config, docker DockerClient, cadd
 		cfg:    cfg,
 		docker: docker,
 		caddy:  caddy,
-		audit:  audit.NewStore(pool),
 	}
 }
 
@@ -355,26 +352,6 @@ func (m *Manager) attachNormalized(ctx context.Context, actor Actor, in attachSp
 		return App{}, err
 	}
 
-	meta := map[string]any{
-		"image":          app.Image,
-		"host_port":      app.HostPort,
-		"container_port": app.ContainerPort,
-	}
-	if app.DatabaseName != "" {
-		meta["database_name"] = app.DatabaseName
-	}
-
-	_ = m.audit.Record(ctx, audit.Input{
-		ActorID:       actorIDPtr(actor),
-		ActorUsername: actor.Username,
-		Category:      audit.CategorySecurity,
-		Action:        "admin.app.attach",
-		TargetType:    "app",
-		TargetID:      app.ID,
-		TargetLabel:   app.Subdomain,
-		Metadata:      meta,
-	})
-
 	return app, nil
 }
 
@@ -478,25 +455,6 @@ func (m *Manager) Detach(ctx context.Context, actor Actor, appID string, deleteD
 		return err
 	}
 
-	meta := map[string]any{
-		"delete_data": deleteData,
-		"image":       app.Image,
-	}
-	if app.DatabaseName != "" {
-		meta["database_name"] = app.DatabaseName
-	}
-
-	_ = m.audit.Record(ctx, audit.Input{
-		ActorID:       actorIDPtr(actor),
-		ActorUsername: actor.Username,
-		Category:      audit.CategorySecurity,
-		Action:        "admin.app.detach",
-		TargetType:    "app",
-		TargetID:      app.ID,
-		TargetLabel:   app.Subdomain,
-		Metadata:      meta,
-	})
-
 	return nil
 }
 
@@ -543,20 +501,11 @@ func (m *Manager) ReconcileRoutes(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-// ReconcileRoutesAdmin reconciles Caddy routes for all running Apps and records an Audit Entry.
+// ReconcileRoutesAdmin reconciles Caddy routes for all running Apps.
 func (m *Manager) ReconcileRoutesAdmin(ctx context.Context, actor Actor) error {
 	if err := m.ReconcileRoutes(ctx); err != nil {
 		return fmt.Errorf("%w: %v", errOrchestration, err)
 	}
-
-	_ = m.audit.Record(ctx, audit.Input{
-		ActorID:       actorIDPtr(actor),
-		ActorUsername: actor.Username,
-		Category:      audit.CategorySecurity,
-		Action:        "admin.app.reconcile",
-		TargetType:    "app",
-		TargetLabel:   "routes",
-	})
 	return nil
 }
 
@@ -592,28 +541,28 @@ func (m *Manager) Logs(ctx context.Context, appID string, tail int) (string, err
 	return logs, nil
 }
 
-// Start starts an attached App's container, syncs its Caddy route, and records an Audit Entry.
+// Start starts an attached App's container and syncs its Caddy route.
 func (m *Manager) Start(ctx context.Context, actor Actor, appID string) (App, error) {
-	return m.transitionLifecycle(ctx, actor, appID, "admin.app.start", StatusRunning, func(containerID string) error {
+	return m.transitionLifecycle(ctx, appID, StatusRunning, func(containerID string) error {
 		return m.docker.StartContainer(ctx, containerID)
 	})
 }
 
-// Stop stops an attached App's container, removes its Caddy route, and records an Audit Entry.
+// Stop stops an attached App's container and removes its Caddy route.
 func (m *Manager) Stop(ctx context.Context, actor Actor, appID string) (App, error) {
-	return m.transitionLifecycle(ctx, actor, appID, "admin.app.stop", StatusStopped, func(containerID string) error {
+	return m.transitionLifecycle(ctx, appID, StatusStopped, func(containerID string) error {
 		return m.docker.StopContainer(ctx, containerID)
 	})
 }
 
-// Restart restarts an attached App's container, syncs its Caddy route, and records an Audit Entry.
+// Restart restarts an attached App's container and syncs its Caddy route.
 func (m *Manager) Restart(ctx context.Context, actor Actor, appID string) (App, error) {
-	return m.transitionLifecycle(ctx, actor, appID, "admin.app.restart", StatusRunning, func(containerID string) error {
+	return m.transitionLifecycle(ctx, appID, StatusRunning, func(containerID string) error {
 		return m.docker.RestartContainer(ctx, containerID)
 	})
 }
 
-// UpdateEnv updates an App's environment variable configuration, recreates its container, and records an Audit Entry.
+// UpdateEnv updates an App's environment variable configuration and recreates its container.
 func (m *Manager) UpdateEnv(ctx context.Context, actor Actor, appID string, env map[string]string) (App, error) {
 	app, err := m.getAppByID(ctx, appID)
 	if err != nil {
@@ -626,25 +575,6 @@ func (m *Manager) UpdateEnv(ctx context.Context, actor Actor, appID string, env 
 	if err != nil {
 		return App{}, err
 	}
-
-	keys := make([]string, 0, len(normEnv))
-	for k := range normEnv {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-
-	_ = m.audit.Record(ctx, audit.Input{
-		ActorID:       actorIDPtr(actor),
-		ActorUsername: actor.Username,
-		Category:      audit.CategorySecurity,
-		Action:        "admin.app.env_update",
-		TargetType:    "app",
-		TargetID:      updated.ID,
-		TargetLabel:   updated.Subdomain,
-		Metadata: map[string]any{
-			"keys": keys,
-		},
-	})
 
 	return updated, nil
 }
@@ -693,20 +623,6 @@ func (m *Manager) Update(ctx context.Context, actor Actor, appID string) (App, e
 		_, _ = m.pool.Exec(context.Background(), `UPDATE installed_apps SET previous_image = '', updated_at = now() WHERE id = $1`, app.ID)
 		return App{}, fmt.Errorf("%w: update failed (restored previous container): %v", errOrchestration, err)
 	}
-
-	_ = m.audit.Record(ctx, audit.Input{
-		ActorID:       actorIDPtr(actor),
-		ActorUsername: actor.Username,
-		Category:      audit.CategorySecurity,
-		Action:        "admin.app.update",
-		TargetType:    "app",
-		TargetID:      updated.ID,
-		TargetLabel:   updated.Subdomain,
-		Metadata: map[string]any{
-			"image":          updated.Image,
-			"previous_image": updated.PreviousImage,
-		},
-	})
 
 	return updated, nil
 }
@@ -783,7 +699,7 @@ func (m *Manager) UpdateAll(ctx context.Context, actor Actor, slug string) (Upda
 	return summary, nil
 }
 
-// Rollback reverts an App's container to its captured previous_image, reconciles its Caddy route, and records an Audit Entry.
+// Rollback reverts an App's container to its captured previous_image and reconciles its Caddy route.
 func (m *Manager) Rollback(ctx context.Context, actor Actor, appID string) (App, error) {
 	app, err := m.getAppByID(ctx, appID)
 	if err != nil {
@@ -808,20 +724,6 @@ func (m *Manager) Rollback(ctx context.Context, actor Actor, appID string) (App,
 	if err != nil {
 		return App{}, err
 	}
-
-	_ = m.audit.Record(ctx, audit.Input{
-		ActorID:       actorIDPtr(actor),
-		ActorUsername: actor.Username,
-		Category:      audit.CategorySecurity,
-		Action:        "admin.app.rollback",
-		TargetType:    "app",
-		TargetID:      updated.ID,
-		TargetLabel:   updated.Subdomain,
-		Metadata: map[string]any{
-			"image":          updated.Image,
-			"previous_image": app.PreviousImage,
-		},
-	})
 
 	return updated, nil
 }
@@ -1029,8 +931,7 @@ func buildContainerEnv(env map[string]string, dbURL, coreURL, rawToken string) m
 
 func (m *Manager) transitionLifecycle(
 	ctx context.Context,
-	actor Actor,
-	appID, auditAction string,
+	appID string,
 	targetStatus Status,
 	dockerOp func(containerID string) error,
 ) (App, error) {
@@ -1043,18 +944,6 @@ func (m *Manager) transitionLifecycle(
 		if err != nil {
 			return App{}, err
 		}
-		_ = m.audit.Record(ctx, audit.Input{
-			ActorID:       actorIDPtr(actor),
-			ActorUsername: actor.Username,
-			Category:      audit.CategorySecurity,
-			Action:        auditAction,
-			TargetType:    "app",
-			TargetID:      updated.ID,
-			TargetLabel:   updated.Subdomain,
-			Metadata: map[string]any{
-				"status": string(targetStatus),
-			},
-		})
 		return updated, nil
 	}
 	if m.docker != nil && app.ContainerID != "" {
@@ -1078,19 +967,6 @@ func (m *Manager) transitionLifecycle(
 	if err != nil {
 		return App{}, err
 	}
-
-	_ = m.audit.Record(ctx, audit.Input{
-		ActorID:       actorIDPtr(actor),
-		ActorUsername: actor.Username,
-		Category:      audit.CategorySecurity,
-		Action:        auditAction,
-		TargetType:    "app",
-		TargetID:      updated.ID,
-		TargetLabel:   updated.Subdomain,
-		Metadata: map[string]any{
-			"status": string(targetStatus),
-		},
-	})
 
 	return updated, nil
 }
@@ -1141,19 +1017,6 @@ func (m *Manager) SetInjectLauncher(ctx context.Context, actor Actor, appID stri
 			return App{}, fmt.Errorf("%w: sync caddy route: %v", errOrchestration, err)
 		}
 	}
-
-	_ = m.audit.Record(ctx, audit.Input{
-		ActorID:       actorIDPtr(actor),
-		ActorUsername: actor.Username,
-		Category:      audit.CategorySecurity,
-		Action:        "admin.app.launcher",
-		TargetType:    "app",
-		TargetID:      updated.ID,
-		TargetLabel:   updated.Subdomain,
-		Metadata: map[string]any{
-			"inject_launcher": updated.InjectLauncher,
-		},
-	})
 
 	return updated, nil
 }
@@ -1239,14 +1102,6 @@ func (m *Manager) listApps(ctx context.Context, runningOnly bool) ([]App, error)
 		appsList = append(appsList, app)
 	}
 	return appsList, rows.Err()
-}
-
-func actorIDPtr(actor Actor) *string {
-	if strings.TrimSpace(actor.ID) == "" {
-		return nil
-	}
-	id := actor.ID
-	return &id
 }
 
 func (m *Manager) scanApp(row pgx.Row) (App, error) {
@@ -1518,9 +1373,7 @@ func (m *Manager) SetCustomIcon(ctx context.Context, actor Actor, appID string, 
 	if err != nil {
 		return App{}, fmt.Errorf("%w: %v", errValidation, err)
 	}
-	return m.updateRawOCIIcon(ctx, actor, appID, "", data, contentType, map[string]any{
-		"content_type": contentType,
-	})
+	return m.updateRawOCIIcon(ctx, appID, "", data, contentType)
 }
 
 // SetIconPathOrURL updates or clears the icon path/URL for a raw OCI App, clearing any stored icon bytes.
@@ -1529,19 +1382,15 @@ func (m *Manager) SetIconPathOrURL(ctx context.Context, actor Actor, appID, rawI
 	if err != nil {
 		return App{}, fmt.Errorf("%w: %v", errValidation, err)
 	}
-	return m.updateRawOCIIcon(ctx, actor, appID, validated, nil, "", map[string]any{
-		"icon": validated,
-	})
+	return m.updateRawOCIIcon(ctx, appID, validated, nil, "")
 }
 
 func (m *Manager) updateRawOCIIcon(
 	ctx context.Context,
-	actor Actor,
 	appID string,
 	iconPath string,
 	iconData []byte,
 	contentType string,
-	auditMeta map[string]any,
 ) (App, error) {
 	app, err := m.getAppByID(ctx, appID)
 	if err != nil {
@@ -1561,17 +1410,6 @@ func (m *Manager) updateRawOCIIcon(
 		return App{}, err
 	}
 
-	meta := map[string]any{"slug": updated.Slug}
-	maps.Copy(meta, auditMeta)
-	_ = m.audit.Record(ctx, audit.Input{
-		ActorID:       actorIDPtr(actor),
-		ActorUsername: actor.Username,
-		Category:      audit.CategorySecurity,
-		Action:        "admin.app.icon_update",
-		TargetType:    "app",
-		TargetID:      updated.ID,
-		Metadata:      meta,
-	})
 	return updated, nil
 }
 

@@ -158,7 +158,7 @@ func TestCLIUpdateApps(t *testing.T) {
 	if err := db.Migrate(ctx, pool); err != nil {
 		t.Fatalf("migrate test db: %v", err)
 	}
-	if _, err := pool.Exec(ctx, "TRUNCATE TABLE audit_entries, installed_apps, invites, webauthn_challenges, passkeys, recovery_codes, sessions, members RESTART IDENTITY CASCADE"); err != nil {
+	if _, err := pool.Exec(ctx, "TRUNCATE TABLE installed_apps, invites, webauthn_challenges, passkeys, recovery_codes, sessions, members RESTART IDENTITY CASCADE"); err != nil {
 		t.Fatalf("truncate tables: %v", err)
 	}
 	if err := db.SeedAdmin(ctx, pool, "admin", "admin-password-123"); err != nil {

@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/garrett-buryska/ollin/internal/apps"
-	"github.com/garrett-buryska/ollin/internal/audit"
 	"github.com/garrett-buryska/ollin/internal/config"
 	"github.com/garrett-buryska/ollin/internal/db"
 	"github.com/garrett-buryska/ollin/internal/server"
@@ -57,13 +56,6 @@ func runWithDeps(ctx context.Context, args []string, stdout io.Writer, newAppsMg
 			if err := db.ResetAdmin(ctx, pool, cfg.AdminUsername, cfg.AdminPassword); err != nil {
 				return fmt.Errorf("reset-admin: %w", err)
 			}
-			_ = audit.NewStore(pool).Record(ctx, audit.Input{
-				ActorUsername: cfg.AdminUsername,
-				Category:      audit.CategorySecurity,
-				Action:        "cli.admin.reset",
-				TargetType:    "member",
-				TargetLabel:   cfg.AdminUsername,
-			})
 			_, _ = fmt.Fprintln(stdout, "Admin credentials, 2FA, passkeys, and active sessions reset.")
 			return nil
 		case "update-apps":
@@ -105,23 +97,6 @@ func runWithDeps(ctx context.Context, args []string, stdout io.Writer, newAppsMg
 		return fmt.Errorf("seed admin: %w", err)
 	}
 
-	auditStore := audit.NewStore(pool)
-	if cfg.AuditRetentionDays > 0 {
-		pruneAudit(ctx, auditStore, cfg.AuditRetentionDays, time.Now().UTC())
-		go func() {
-			ticker := time.NewTicker(24 * time.Hour)
-			defer ticker.Stop()
-			for {
-				select {
-				case <-ctx.Done():
-					return
-				case now := <-ticker.C:
-					pruneAudit(ctx, auditStore, cfg.AuditRetentionDays, now)
-				}
-			}
-		}()
-	}
-
 	appsMgr := apps.NewDefaultManager(pool, cfg)
 	if err := appsMgr.ReconcileRoutes(ctx); err != nil {
 		log.Printf("app route reconciliation warning: %v", err)
@@ -147,12 +122,4 @@ func runWithDeps(ctx context.Context, args []string, stdout io.Writer, newAppsMg
 		return fmt.Errorf("shutdown error: %w", err)
 	}
 	return nil
-}
-
-func pruneAudit(ctx context.Context, store *audit.Store, retentionDays int, now time.Time) {
-	if pruned, err := store.PruneExpired(ctx, retentionDays, now); err != nil {
-		log.Printf("audit retention prune error: %v", err)
-	} else if pruned > 0 {
-		log.Printf("audit retention: pruned %d expired entries", pruned)
-	}
 }

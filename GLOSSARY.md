@@ -5,7 +5,7 @@ A self-hosted, offline-first homeserver platform for a single **Household**, pro
 ## Language
 
 **Ollin Core**:
-The base server providing **Household** management, **Member** authentication/SSO, **Audit Entries**, and the **Admin** dashboard for attaching **Apps**.
+The base server providing **Household** management, **Member** authentication/SSO, and the **Admin** dashboard for attaching **Apps**.
 _Avoid_: Platform, host, monolith
 
 **App**:
@@ -47,7 +47,3 @@ _Avoid_: Page, memo, post
 **Event**:
 A scheduled calendar entry owned by a **Member**, supporting all-day and recurring schedules, private by default or shared with the **Household**.
 _Avoid_: Appointment, meeting, reminder
-
-**Audit Entry**:
-An immutable record of a security action or a change to a **Household**-shared **Note** or **Event**, capturing who acted and when.
-_Avoid_: Activity log, history, event log
