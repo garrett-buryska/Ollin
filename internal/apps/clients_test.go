@@ -328,3 +328,19 @@ func TestHTTPCaddyClientInjectLauncherUpstream(t *testing.T) {
 		t.Fatalf("InjectLauncher=true dial = %q, want 127.0.0.1:8080", got)
 	}
 }
+
+func TestResolveHealthcheckURL(t *testing.T) {
+	app := apps.App{
+		Subdomain:     "nextcloud",
+		HostPort:      8083,
+		ContainerPort: 80,
+		Healthcheck:   "status.php",
+	}
+
+	if got := apps.ResolveHealthcheckURL("", app); got != "http://127.0.0.1:8083/status.php" {
+		t.Fatalf("host mode URL = %q, want http://127.0.0.1:8083/status.php", got)
+	}
+	if got := apps.ResolveHealthcheckURL("ollin_net", app); got != "http://ollin-app-nextcloud:80/status.php" {
+		t.Fatalf("docker network URL = %q, want http://ollin-app-nextcloud:80/status.php", got)
+	}
+}

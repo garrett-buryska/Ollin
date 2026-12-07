@@ -629,6 +629,20 @@ func (m *Manager) Update(ctx context.Context, appID string) (App, error) {
 	return updated, nil
 }
 
+// ResolveHealthcheckURL returns the HTTP URL Ollin Core uses to probe an App's healthcheck.
+// When APP_DOCKER_NETWORK is configured, Ollin Core runs in a container on that shared network
+// and probes the sibling container by service name and container port rather than 127.0.0.1.
+func ResolveHealthcheckURL(appDockerNetwork string, app App) string {
+	healthPath := app.Healthcheck
+	if !strings.HasPrefix(healthPath, "/") {
+		healthPath = "/" + healthPath
+	}
+	if strings.TrimSpace(appDockerNetwork) != "" && app.Subdomain != "" && app.ContainerPort > 0 {
+		return fmt.Sprintf("http://ollin-app-%s:%d%s", app.Subdomain, app.ContainerPort, healthPath)
+	}
+	return fmt.Sprintf("http://127.0.0.1:%d%s", app.HostPort, healthPath)
+}
+
 func (m *Manager) syncCatalogIcons(ctx context.Context) {
 	if m.pool == nil {
 		return
@@ -834,11 +848,7 @@ func (m *Manager) waitForAppHealthy(ctx context.Context, app App) error {
 		interval = 250 * time.Millisecond
 	}
 
-	healthPath := app.Healthcheck
-	if !strings.HasPrefix(healthPath, "/") {
-		healthPath = "/" + healthPath
-	}
-	healthURL := fmt.Sprintf("http://127.0.0.1:%d%s", app.HostPort, healthPath)
+	healthURL := ResolveHealthcheckURL(m.cfg.AppNetwork, app)
 	deadline := time.Now().Add(timeout)
 	var lastErr error
 
