@@ -29,6 +29,7 @@ describe("Ollin Auth & Home Shell", () => {
     render(<App />);
 
     const usernameInput = await screen.findByLabelText(/username/i);
+    expect(document.querySelector('img[src="/icon.svg"]')).toBeInTheDocument();
     const passwordInput = screen.getByLabelText(/password/i);
     const submitButton = screen.getByRole("button", { name: /^sign in$/i });
 
@@ -40,6 +41,7 @@ describe("Ollin Auth & Home Shell", () => {
       expect(screen.getByText(/welcome, admin/i)).toBeInTheDocument();
     });
     expect(within(screen.getByRole("banner")).getByText("Household")).toBeInTheDocument();
+    expect(screen.getByRole("banner").querySelector('img[src="/icon.svg"]')).toBeInTheDocument();
     expect(fetchMock).toHaveBeenCalledWith(
       "/api/auth/login",
       expect.objectContaining({

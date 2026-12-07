@@ -25,7 +25,7 @@ describe("<ollin-app-launcher> Web Component", () => {
     expect(trigger!.getAttribute("aria-expanded")).toBe("false");
   });
 
-  it("fetches GET /api/apps with credentials on open and renders Ollin Core ('Home') plus running Apps", async () => {
+  it("fetches GET /api/apps with credentials on open and renders Ollin Core plus running Apps", async () => {
     const fetchMock = vi.fn().mockResolvedValueOnce(
       new Response(
         JSON.stringify({
@@ -69,10 +69,11 @@ describe("<ollin-app-launcher> Web Component", () => {
     });
 
     const links = Array.from(el.shadowRoot!.querySelectorAll("a[data-launcher-tile]")) as HTMLAnchorElement[];
-    // First tile: Ollin Core ("Home") navigating in the same tab
-    expect(links[0].textContent).toContain("Home");
+    // First tile: Ollin Core navigating in the same tab
+    expect(links[0].textContent).toContain("Ollin Core");
     expect(links[0].getAttribute("href")).toBe("https://ollin.example.com/");
     expect(links[0].getAttribute("target")).toBeNull();
+    expect(links[0].querySelector("svg")?.getAttribute("viewBox")).toBe("0 0 64 64");
 
     // Second tile: Calendar with icon image
     expect(links[1].textContent).toContain("Calendar");
