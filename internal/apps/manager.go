@@ -98,20 +98,6 @@ type App struct {
 	UpdatedAt     time.Time         `json:"updated_at"`
 }
 
-// AttachRawOCIInput describes a request to attach a prebuilt OCI image.
-type AttachRawOCIInput struct {
-	Name          string            `json:"name"`
-	Subdomain     string            `json:"subdomain"`
-	Image         string            `json:"image"`
-	ContainerPort int               `json:"container_port"`
-	Database      string            `json:"database,omitempty"`
-	AuthMode       AuthMode          `json:"auth_mode,omitempty"`
-	InjectLauncher *bool             `json:"inject_launcher,omitempty"`
-	Icon           string            `json:"icon,omitempty"`
-	Env           map[string]string `json:"env,omitempty"`
-	Volumes       []string          `json:"volumes,omitempty"`
-}
-
 // SourceType identifies how an App was attached to Ollin Core.
 type SourceType string
 
@@ -179,33 +165,6 @@ func NewDefaultManager(pool *pgxpool.Pool, cfg config.Config) *Manager {
 		NewHTTPDockerClient(cfg.DockerSocket),
 		NewHTTPCaddyClient(cfg.CaddyAdminURL, "127.0.0.1:8080"),
 	)
-}
-
-// AttachRawOCI persists an App, pulls and starts its container, and syncs its Caddy route.
-// If pull, start, or Caddy sync fails, created resources and the DB row are rolled back.
-func (m *Manager) AttachRawOCI(ctx context.Context, in AttachRawOCIInput) (App, error) {
-	norm, err := normalizeRawOCIInput(in)
-	if err != nil {
-		return App{}, fmt.Errorf("%w: %v", errValidation, err)
-	}
-	injectLauncher := true
-	if in.InjectLauncher != nil {
-		injectLauncher = *in.InjectLauncher
-	}
-	return m.attachNormalized(ctx, attachSpec{
-		Slug:           norm.Subdomain,
-		Subdomain:      norm.Subdomain,
-		Name:           norm.Name,
-		Image:          norm.Image,
-		SourceType:     SourceTypeOCI,
-		Icon:           norm.Icon,
-		ContainerPort:  norm.ContainerPort,
-		Database:       norm.Database,
-		AuthMode:       norm.AuthMode,
-		InjectLauncher: injectLauncher,
-		Env:            norm.Env,
-		Volumes:        norm.Volumes,
-	})
 }
 
 // AttachFromManifest resolves and validates an ollin-app.json manifest, merges defaults and
@@ -1254,60 +1213,6 @@ func allocateHostPort(ctx context.Context, tx pgx.Tx) (int, error) {
 	return 0, fmt.Errorf("no available host ports in range %d-%d", minHostPort, maxHostPort)
 }
 
-func normalizeRawOCIInput(in AttachRawOCIInput) (AttachRawOCIInput, error) {
-	sub, err := validateSubdomainSlug(in.Subdomain, "subdomain")
-	if err != nil {
-		return AttachRawOCIInput{}, err
-	}
-
-	image := strings.TrimSpace(in.Image)
-	if image == "" {
-		return AttachRawOCIInput{}, errors.New("image is required")
-	}
-	if in.ContainerPort < 1 || in.ContainerPort > 65535 {
-		return AttachRawOCIInput{}, errors.New("container_port must be between 1 and 65535")
-	}
-
-	name := strings.TrimSpace(in.Name)
-	if name == "" {
-		name = sub
-	}
-
-	authMode, err := normalizeAuthMode(in.AuthMode, AuthModeProxyOnly)
-	if err != nil {
-		return AttachRawOCIInput{}, err
-	}
-
-	dbType, err := normalizeDatabaseType(in.Database)
-	if err != nil {
-		return AttachRawOCIInput{}, err
-	}
-
-	env := normalizeEnv(in.Env)
-
-	volumes, err := normalizeVolumes(in.Volumes)
-	if err != nil {
-		return AttachRawOCIInput{}, err
-	}
-
-	icon, err := validateOptionalRawOCIIcon(in.Icon)
-	if err != nil {
-		return AttachRawOCIInput{}, err
-	}
-
-	return AttachRawOCIInput{
-		Name:          name,
-		Subdomain:     sub,
-		Image:         image,
-		ContainerPort: in.ContainerPort,
-		Database:      dbType,
-		AuthMode:      authMode,
-		Icon:          icon,
-		Env:           env,
-		Volumes:       volumes,
-	}, nil
-}
-
 func validateOptionalRawOCIIcon(raw string) (string, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
@@ -1477,12 +1382,8 @@ func (m *Manager) updateRawOCIIcon(
 	iconData []byte,
 	contentType string,
 ) (App, error) {
-	app, err := m.getAppByID(ctx, appID)
-	if err != nil {
+	if _, err := m.getAppByID(ctx, appID); err != nil {
 		return App{}, err
-	}
-	if app.SourceType != string(SourceTypeOCI) {
-		return App{}, fmt.Errorf("%w: custom icons are only supported for raw OCI Apps", errValidation)
 	}
 
 	row := m.pool.QueryRow(ctx, `

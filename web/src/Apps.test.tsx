@@ -9,22 +9,8 @@ describe("Apps Admin & Member Launcher", () => {
     vi.restoreAllMocks();
   });
 
-  it("allows an Admin to attach a raw OCI App and displays it in the list", async () => {
-    const attachedApp = {
-      id: "app-1",
-      slug: "whoami",
-      subdomain: "whoami",
-      name: "Whoami",
-      image: "traefik/whoami:latest",
-      source_type: "oci",
-      host_port: 8081,
-      container_port: 80,
-      auth_mode: "proxy_only",
-      status: "running",
-      url: "https://whoami.example.com",
-    };
-
-    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+  it("does not render a raw OCI App attach form and only exposes Catalog and Manifest installs", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = typeof input === "string" ? input : input.toString();
       if (url === "/api/auth/me") {
         return new Response(
@@ -35,76 +21,11 @@ describe("Apps Admin & Member Launcher", () => {
           { status: 200 },
         );
       }
-      if (url === "/api/apps") {
+      if (url === "/api/apps" || url === "/api/admin/apps") {
         return new Response(JSON.stringify({ apps: [] }), { status: 200 });
       }
-      if (url === "/api/admin/apps" && (!init?.method || init.method === "GET")) {
-        return new Response(JSON.stringify({ apps: [] }), { status: 200 });
-      }
-      if (url === "/api/admin/apps" && init?.method === "POST") {
-        return new Response(JSON.stringify({ app: attachedApp }), { status: 201 });
-      }
-      return new Response(JSON.stringify({ error: "not found" }), { status: 404 });
-    });
-    vi.stubGlobal("fetch", fetchMock);
-
-    const user = userEvent.setup();
-    render(<App />);
-
-    const appsNavBtn = await screen.findByRole("button", { name: /^apps$/i });
-    await user.click(appsNavBtn);
-
-    await user.type(await screen.findByLabelText(/app name/i), "Whoami");
-    await user.type(screen.getByLabelText(/subdomain/i), "whoami");
-    await user.type(screen.getByLabelText(/oci image/i), "traefik/whoami:latest");
-    await user.clear(screen.getByLabelText(/container port/i));
-    await user.type(screen.getByLabelText(/container port/i), "80");
-    await user.type(screen.getByLabelText(/environment variables/i), "FOO=bar");
-    await user.type(screen.getByLabelText(/volumes/i), "/tmp/data:/data");
-
-    await user.click(screen.getByRole("button", { name: /attach app/i }));
-
-    await waitFor(() => {
-      expect(screen.getByText("Whoami")).toBeInTheDocument();
-    });
-    expect(screen.getByText(/traefik\/whoami:latest/i)).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: /open/i })).toHaveAttribute("href", "https://whoami.example.com");
-
-    const postCall = fetchMock.mock.calls.find(
-      ([url, init]) => url === "/api/admin/apps" && init?.method === "POST",
-    );
-    expect(postCall).toBeDefined();
-    const sentBody = JSON.parse(String(postCall?.[1]?.body));
-    expect(sentBody).toEqual({
-      name: "Whoami",
-      subdomain: "whoami",
-      image: "traefik/whoami:latest",
-      container_port: 80,
-      env: { FOO: "bar" },
-      volumes: ["/tmp/data:/data"],
-    });
-  });
-
-  it("shows validation errors when attaching an App fails", async () => {
-    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = typeof input === "string" ? input : input.toString();
-      if (url === "/api/auth/me") {
-        return new Response(
-          JSON.stringify({
-            member: { id: "m-1", username: "admin", role: "admin" },
-            status: "authenticated",
-          }),
-          { status: 200 },
-        );
-      }
-      if (url === "/api/apps") {
-        return new Response(JSON.stringify({ apps: [] }), { status: 200 });
-      }
-      if (url === "/api/admin/apps" && (!init?.method || init.method === "GET")) {
-        return new Response(JSON.stringify({ apps: [] }), { status: 200 });
-      }
-      if (url === "/api/admin/apps" && init?.method === "POST") {
-        return new Response(JSON.stringify({ error: 'subdomain "ollin" is reserved' }), { status: 400 });
+      if (url === "/api/admin/catalog") {
+        return new Response(JSON.stringify({ entries: [] }), { status: 200 });
       }
       return new Response(JSON.stringify({ error: "not found" }), { status: 404 });
     });
@@ -114,13 +35,10 @@ describe("Apps Admin & Member Launcher", () => {
     render(<App />);
 
     await user.click(await screen.findByRole("button", { name: /^apps$/i }));
-    await user.type(await screen.findByLabelText(/subdomain/i), "ollin");
-    await user.type(screen.getByLabelText(/oci image/i), "nginx:alpine");
-    await user.clear(screen.getByLabelText(/container port/i));
-    await user.type(screen.getByLabelText(/container port/i), "80");
-    await user.click(screen.getByRole("button", { name: /attach app/i }));
-
-    expect(await screen.findByRole("alert")).toHaveTextContent(/reserved/i);
+    await screen.findByRole("heading", { name: /official catalog/i });
+    expect(screen.getByRole("heading", { name: /install from app manifest/i })).toBeInTheDocument();
+    expect(screen.queryByText(/attach raw oci app/i)).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(/oci image/i)).not.toBeInTheDocument();
   });
 
   it("shows running Apps in the Member Launcher and hides Admin Apps tab for non-admin Members", async () => {
@@ -163,14 +81,14 @@ describe("Apps Admin & Member Launcher", () => {
     expect(screen.queryByRole("button", { name: /^apps$/i })).not.toBeInTheDocument();
   });
 
-  it("allows an Admin to attach with Postgres and detach with or without deleting app data", async () => {
+  it("allows an Admin to detach an installed App with deleting app data", async () => {
     const notesApp = {
       id: "app-notes",
       slug: "notes",
       subdomain: "notes",
       name: "Notes",
       image: "ollin/notes:latest",
-      source_type: "oci",
+      source_type: "manifest",
       host_port: 8081,
       container_port: 3000,
       database_name: "ollin_app_notes",
@@ -194,10 +112,7 @@ describe("Apps Admin & Member Launcher", () => {
         return new Response(JSON.stringify({ apps: [] }), { status: 200 });
       }
       if (url === "/api/admin/apps" && (!init?.method || init.method === "GET")) {
-        return new Response(JSON.stringify({ apps: [] }), { status: 200 });
-      }
-      if (url === "/api/admin/apps" && init?.method === "POST") {
-        return new Response(JSON.stringify({ app: notesApp }), { status: 201 });
+        return new Response(JSON.stringify({ apps: [notesApp] }), { status: 200 });
       }
       if (url === "/api/admin/apps/app-notes" && init?.method === "DELETE") {
         return new Response(JSON.stringify({ detached: true }), { status: 200 });
@@ -210,26 +125,10 @@ describe("Apps Admin & Member Launcher", () => {
     render(<App />);
 
     await user.click(await screen.findByRole("button", { name: /^apps$/i }));
-    await user.type(await screen.findByLabelText(/app name/i), "Notes");
-    await user.type(screen.getByLabelText(/subdomain/i), "notes");
-    await user.type(screen.getByLabelText(/oci image/i), "ollin/notes:latest");
-    await user.clear(screen.getByLabelText(/container port/i));
-    await user.type(screen.getByLabelText(/container port/i), "3000");
-    await user.click(screen.getByLabelText(/provision isolated postgresql database/i));
-    await user.click(screen.getByRole("button", { name: /attach app/i }));
-
     await waitFor(() => {
       expect(screen.getByText("Notes")).toBeInTheDocument();
     });
     expect(screen.getByText(/ollin_app_notes/i)).toBeInTheDocument();
-
-    const postCall = fetchMock.mock.calls.find(
-      ([url, init]) => url === "/api/admin/apps" && init?.method === "POST",
-    );
-    expect(JSON.parse(String(postCall?.[1]?.body))).toMatchObject({
-      subdomain: "notes",
-      database: "postgres",
-    });
 
     await user.click(screen.getByRole("button", { name: /^detach$/i }));
     const deleteDataCheckbox = screen.getByLabelText(/also delete all app data/i);
@@ -582,80 +481,7 @@ describe("Apps Admin & Member Launcher", () => {
     expect(updateAllCall).toBeDefined();
   });
 
-  it("allows an Admin to attach a raw OCI App with an uploaded custom icon file", async () => {
-    const attachedApp = {
-      id: "app-icon-1",
-      slug: "whoami",
-      subdomain: "whoami",
-      name: "Whoami",
-      image: "traefik/whoami:latest",
-      source_type: "oci",
-      host_port: 8081,
-      container_port: 80,
-      auth_mode: "proxy_only",
-      status: "running",
-      url: "https://whoami.example.com",
-    };
-    const appWithUploadedIcon = {
-      ...attachedApp,
-      icon_url: "https://ollin.example.com/api/apps/app-icon-1/icon?v=123",
-    };
-
-    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = typeof input === "string" ? input : input.toString();
-      if (url === "/api/auth/me") {
-        return new Response(
-          JSON.stringify({
-            member: { id: "m-1", username: "admin", role: "admin" },
-            status: "authenticated",
-          }),
-          { status: 200 },
-        );
-      }
-      if (url === "/api/apps" || url === "/api/admin/catalog") {
-        return new Response(JSON.stringify({ apps: [], entries: [] }), { status: 200 });
-      }
-      if (url === "/api/admin/apps" && (!init?.method || init.method === "GET")) {
-        return new Response(JSON.stringify({ apps: [] }), { status: 200 });
-      }
-      if (url === "/api/admin/apps" && init?.method === "POST") {
-        return new Response(JSON.stringify({ app: attachedApp }), { status: 201 });
-      }
-      if (url === "/api/admin/apps/app-icon-1/icon" && init?.method === "PUT") {
-        return new Response(JSON.stringify({ app: appWithUploadedIcon }), { status: 200 });
-      }
-      return new Response(JSON.stringify({ error: "not found" }), { status: 404 });
-    });
-    vi.stubGlobal("fetch", fetchMock);
-
-    const user = userEvent.setup();
-    render(<App />);
-
-    await user.click(await screen.findByRole("button", { name: /^apps$/i }));
-    await user.type(await screen.findByLabelText(/app name/i), "Whoami");
-    await user.type(screen.getByLabelText(/subdomain/i), "whoami");
-    await user.type(screen.getByLabelText(/oci image/i), "traefik/whoami:latest");
-
-    const fileInput = screen.getByLabelText(/upload custom icon/i) as HTMLInputElement;
-    const pngFile = new File(["pngbytes"], "logo.png", { type: "image/png" });
-    await user.upload(fileInput, pngFile);
-
-    await user.click(screen.getByRole("button", { name: /attach app/i }));
-
-    await waitFor(() => {
-      expect(screen.getByText("Whoami")).toBeInTheDocument();
-    });
-
-    const iconUploadCall = fetchMock.mock.calls.find(
-      ([url, init]) => url === "/api/admin/apps/app-icon-1/icon" && init?.method === "PUT",
-    );
-    expect(iconUploadCall).toBeDefined();
-    expect(iconUploadCall?.[1]?.body).toBeInstanceOf(FormData);
-    const formData = iconUploadCall?.[1]?.body as FormData;
-    expect(formData.get("icon")).toBeInstanceOf(File);
-  });
-
-  it("allows an Admin to edit and clear a raw OCI App's icon", async () => {
+  it("allows an Admin to edit and clear an attached App's icon", async () => {
     const rawApp = {
       id: "app-oci-1",
       slug: "whoami",
@@ -754,69 +580,6 @@ describe("Apps Admin & Member Launcher", () => {
           init.body instanceof FormData,
       );
       expect(uploadCall).toBeDefined();
-    });
-  });
-
-  it("allows an Admin to attach a raw OCI App with an icon path/URL", async () => {
-    const attachedApp = {
-      id: "app-icon-url-1",
-      slug: "whoami",
-      subdomain: "whoami",
-      name: "Whoami",
-      image: "traefik/whoami:latest",
-      source_type: "oci",
-      icon: "/logo.svg",
-      icon_url: "https://whoami.example.com/logo.svg",
-      host_port: 8081,
-      container_port: 80,
-      auth_mode: "proxy_only",
-      status: "running",
-      url: "https://whoami.example.com",
-    };
-
-    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = typeof input === "string" ? input : input.toString();
-      if (url === "/api/auth/me") {
-        return new Response(
-          JSON.stringify({
-            member: { id: "m-1", username: "admin", role: "admin" },
-            status: "authenticated",
-          }),
-          { status: 200 },
-        );
-      }
-      if (url === "/api/apps" || url === "/api/admin/catalog") {
-        return new Response(JSON.stringify({ apps: [], entries: [] }), { status: 200 });
-      }
-      if (url === "/api/admin/apps" && (!init?.method || init.method === "GET")) {
-        return new Response(JSON.stringify({ apps: [] }), { status: 200 });
-      }
-      if (url === "/api/admin/apps" && init?.method === "POST") {
-        return new Response(JSON.stringify({ app: attachedApp }), { status: 201 });
-      }
-      return new Response(JSON.stringify({ error: "not found" }), { status: 404 });
-    });
-    vi.stubGlobal("fetch", fetchMock);
-
-    const user = userEvent.setup();
-    render(<App />);
-
-    await user.click(await screen.findByRole("button", { name: /^apps$/i }));
-    await user.type(await screen.findByLabelText(/app name/i), "Whoami");
-    await user.type(screen.getByLabelText(/subdomain/i), "whoami");
-    await user.type(screen.getByLabelText(/oci image/i), "traefik/whoami:latest");
-    await user.type(screen.getByLabelText(/icon path or url/i), "/logo.svg");
-
-    await user.click(screen.getByRole("button", { name: /attach app/i }));
-
-    await waitFor(() => {
-      expect(screen.getByText("Whoami")).toBeInTheDocument();
-    });
-    const postCall = fetchMock.mock.calls.find(
-      ([url, init]) => url === "/api/admin/apps" && init?.method === "POST",
-    );
-    expect(JSON.parse(String(postCall?.[1]?.body))).toMatchObject({
-      icon: "/logo.svg",
     });
   });
 

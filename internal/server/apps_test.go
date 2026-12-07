@@ -157,28 +157,68 @@ func setupTestAppsServer(t *testing.T, docker apps.DockerClient, caddy apps.Cadd
 	return h, pool, mgr
 }
 
-func TestAttachRawOCIAppAndMemberLauncher(t *testing.T) {
+func serveManifestURL(t *testing.T, manifestJSON string) string {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(manifestJSON))
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL + "/ollin-app.json"
+}
+
+func postManifestAttach(t *testing.T, handler http.Handler, adminCookie *http.Cookie, manifest map[string]any, env ...map[string]string) *httptest.ResponseRecorder {
+	t.Helper()
+	if _, ok := manifest["version"]; !ok {
+		manifest["version"] = "0.1.0"
+	}
+	raw, err := json.Marshal(manifest)
+	if err != nil {
+		t.Fatalf("marshal test manifest: %v", err)
+	}
+	manifestURL := serveManifestURL(t, string(raw))
+	payload := map[string]any{
+		"source_type":  "manifest",
+		"manifest_url": manifestURL,
+	}
+	if len(env) > 0 && env[0] != nil {
+		payload["env"] = env[0]
+	}
+	if sub, ok := manifest["slug"]; ok {
+		payload["subdomain"] = sub
+	}
+	return postJSONWithCookie(t, handler, "/api/admin/apps", payload, adminCookie)
+}
+
+func TestAttachManifestAppAndMemberLauncher(t *testing.T) {
 	docker := &fakeDockerClient{}
 	caddy := &fakeCaddyClient{}
 	handler, pool, _ := setupTestAppsServer(t, docker, caddy)
 
 	_, _, adminCookie := enrollAdminTOTP(t, handler)
 
-	// Attach a raw OCI app.
-	payload := map[string]any{
+	// Non-manifest (raw OCI) attach without manifest_url must be rejected with 400.
+	rawRec := postJSONWithCookie(t, handler, "/api/admin/apps", map[string]any{
 		"name":           "Whoami",
 		"subdomain":      "whoami",
 		"image":          "traefik/whoami:v1.10",
 		"container_port": 80,
-		"env":            map[string]string{"WHOAMI_NAME": "OllinTest"},
-		"volumes":        []string{"/tmp/whoami:/data"},
+	}, adminCookie)
+	if rawRec.Code != http.StatusBadRequest {
+		t.Fatalf("raw OCI attach status = %d, want 400 (body=%s)", rawRec.Code, rawRec.Body.String())
 	}
-	body, _ := json.Marshal(payload)
-	req := httptest.NewRequest(http.MethodPost, "/api/admin/apps", bytes.NewReader(body))
-	req.Header.Set("Content-Type", "application/json")
-	req.AddCookie(adminCookie)
-	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, req)
+
+	// Attach a Manifest app.
+	rec := postManifestAttach(t, handler, adminCookie, map[string]any{
+		"slug":    "whoami",
+		"name":    "Whoami",
+		"image":   "traefik/whoami:v1.10",
+		"port":    80,
+		"volumes": []string{"/tmp/whoami:/data"},
+		"env": map[string]any{
+			"WHOAMI_NAME": map[string]any{"default": "OllinTest"},
+		},
+	})
 
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("attach status = %d, body = %s", rec.Code, rec.Body.String())
@@ -258,17 +298,12 @@ func TestAttachAppSubdomainValidation(t *testing.T) {
 	_, _, adminCookie := enrollAdminTOTP(t, handler)
 
 	postApp := func(subdomain string) *httptest.ResponseRecorder {
-		body, _ := json.Marshal(map[string]any{
-			"subdomain":      subdomain,
-			"image":          "nginx:alpine",
-			"container_port": 80,
-		})
-		req := httptest.NewRequest(http.MethodPost, "/api/admin/apps", bytes.NewReader(body))
-		req.Header.Set("Content-Type", "application/json")
-		req.AddCookie(adminCookie)
-		rec := httptest.NewRecorder()
-		handler.ServeHTTP(rec, req)
-		return rec
+		manifestURL := serveManifestURL(t, `{"slug":"notes","name":"Notes","version":"0.1.0","image":"nginx:alpine","port":80}`)
+		return postJSONWithCookie(t, handler, "/api/admin/apps", map[string]any{
+			"source_type":  "manifest",
+			"manifest_url": manifestURL,
+			"subdomain":    subdomain,
+		}, adminCookie)
 	}
 
 	if rec := postApp("ollin"); rec.Code != http.StatusBadRequest {
@@ -292,27 +327,21 @@ func TestAttachAppRollbackOnFailures(t *testing.T) {
 		handler, _, _ := setupTestAppsServer(t, docker, caddy)
 		_, _, adminCookie := enrollAdminTOTP(t, handler)
 
-		body, _ := json.Marshal(map[string]any{
-			"subdomain":      "files",
-			"image":          "filebrowser/filebrowser:latest",
-			"container_port": 80,
-		})
-		req := httptest.NewRequest(http.MethodPost, "/api/admin/apps", bytes.NewReader(body))
-		req.Header.Set("Content-Type", "application/json")
-		req.AddCookie(adminCookie)
-		rec := httptest.NewRecorder()
-		handler.ServeHTTP(rec, req)
+		manifestURL := serveManifestURL(t, `{"slug":"files","name":"Files","version":"0.1.0","image":"filebrowser/filebrowser:latest","port":80}`)
+		rec := postJSONWithCookie(t, handler, "/api/admin/apps", map[string]any{
+			"source_type":  "manifest",
+			"manifest_url": manifestURL,
+		}, adminCookie)
 		if rec.Code != http.StatusBadGateway {
 			t.Fatalf("pull failure status = %d, want 502", rec.Code)
 		}
 
 		// Retry with pull working: subdomain must be free because rollback deleted the row.
 		docker.pullErr = nil
-		retryReq := httptest.NewRequest(http.MethodPost, "/api/admin/apps", bytes.NewReader(body))
-		retryReq.Header.Set("Content-Type", "application/json")
-		retryReq.AddCookie(adminCookie)
-		retryRec := httptest.NewRecorder()
-		handler.ServeHTTP(retryRec, retryReq)
+		retryRec := postJSONWithCookie(t, handler, "/api/admin/apps", map[string]any{
+			"source_type":  "manifest",
+			"manifest_url": manifestURL,
+		}, adminCookie)
 		if retryRec.Code != http.StatusCreated {
 			t.Fatalf("retry after rollback status = %d, want 201 (%s)", retryRec.Code, retryRec.Body.String())
 		}
@@ -324,16 +353,12 @@ func TestAttachAppRollbackOnFailures(t *testing.T) {
 		handler, _, _ := setupTestAppsServer(t, docker, caddy)
 		_, _, adminCookie := enrollAdminTOTP(t, handler)
 
-		body, _ := json.Marshal(map[string]any{
-			"subdomain":      "photos",
-			"image":          "immich/server:latest",
-			"container_port": 3001,
+		rec := postManifestAttach(t, handler, adminCookie, map[string]any{
+			"slug":  "photos",
+			"name":  "Photos",
+			"image": "immich/server:latest",
+			"port":  3001,
 		})
-		req := httptest.NewRequest(http.MethodPost, "/api/admin/apps", bytes.NewReader(body))
-		req.Header.Set("Content-Type", "application/json")
-		req.AddCookie(adminCookie)
-		rec := httptest.NewRecorder()
-		handler.ServeHTTP(rec, req)
 		if rec.Code != http.StatusBadGateway {
 			t.Fatalf("caddy failure status = %d, want 502", rec.Code)
 		}
@@ -349,16 +374,12 @@ func TestReconcileAppRoutesOnStartup(t *testing.T) {
 	handler, _, mgr := setupTestAppsServer(t, docker, caddy)
 	_, _, adminCookie := enrollAdminTOTP(t, handler)
 
-	body, _ := json.Marshal(map[string]any{
-		"subdomain":      "notes",
-		"image":          "ollin/notes:latest",
-		"container_port": 3000,
+	rec := postManifestAttach(t, handler, adminCookie, map[string]any{
+		"slug":  "notes",
+		"name":  "Notes",
+		"image": "ollin/notes:latest",
+		"port":  3000,
 	})
-	req := httptest.NewRequest(http.MethodPost, "/api/admin/apps", bytes.NewReader(body))
-	req.Header.Set("Content-Type", "application/json")
-	req.AddCookie(adminCookie)
-	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("attach status = %d", rec.Code)
 	}
@@ -430,18 +451,13 @@ func TestAttachAppPostgresProvisioningAndIsolation(t *testing.T) {
 	})
 
 	attachWithDB := func(subdomain string) apps.App {
-		body, _ := json.Marshal(map[string]any{
-			"name":           subdomain,
-			"subdomain":      subdomain,
-			"image":          "ollin/" + subdomain + ":latest",
-			"container_port": 3000,
-			"database":       "postgres",
+		rec := postManifestAttach(t, handler, adminCookie, map[string]any{
+			"slug":     subdomain,
+			"name":     subdomain,
+			"image":    "ollin/" + subdomain + ":latest",
+			"port":     3000,
+			"database": "postgres",
 		})
-		req := httptest.NewRequest(http.MethodPost, "/api/admin/apps", bytes.NewReader(body))
-		req.Header.Set("Content-Type", "application/json")
-		req.AddCookie(adminCookie)
-		rec := httptest.NewRecorder()
-		handler.ServeHTTP(rec, req)
 		if rec.Code != http.StatusCreated {
 			t.Fatalf("attach %s status = %d, body = %s", subdomain, rec.Code, rec.Body.String())
 		}
@@ -511,19 +527,14 @@ func TestDetachAppPreservesDataByDefaultAndDeletesWhenRequested(t *testing.T) {
 	t.Cleanup(func() { cleanupAppDB(ctx, pool, "ollin_app_notes") })
 
 	attachNotes := func() apps.App {
-		body, _ := json.Marshal(map[string]any{
-			"name":           "Notes",
-			"subdomain":      "notes",
-			"image":          "ollin/notes:latest",
-			"container_port": 3000,
-			"database":       "postgres",
-			"volumes":        []string{"notes_data:/data", "/tmp/notes-cache:/cache"},
+		rec := postManifestAttach(t, handler, adminCookie, map[string]any{
+			"slug":     "notes",
+			"name":     "Notes",
+			"image":    "ollin/notes:latest",
+			"port":     3000,
+			"database": "postgres",
+			"volumes":  []string{"notes_data:/data", "/tmp/notes-cache:/cache"},
 		})
-		req := httptest.NewRequest(http.MethodPost, "/api/admin/apps", bytes.NewReader(body))
-		req.Header.Set("Content-Type", "application/json")
-		req.AddCookie(adminCookie)
-		rec := httptest.NewRecorder()
-		handler.ServeHTTP(rec, req)
 		if rec.Code != http.StatusCreated {
 			t.Fatalf("attach status = %d, body = %s", rec.Code, rec.Body.String())
 		}
@@ -629,12 +640,12 @@ func TestAppLifecycleStartStopRestart(t *testing.T) {
 	_, _, adminCookie := enrollAdminTOTP(t, handler)
 	memberCookie := createAndLoginMember(t, handler, pool, adminCookie, "alice", "member-pass-1234")
 
-	attachRec := postJSONWithCookie(t, handler, "/api/admin/apps", map[string]any{
-		"name":           "Whoami",
-		"subdomain":      "whoami",
-		"image":          "traefik/whoami:v1.10",
-		"container_port": 80,
-	}, adminCookie)
+	attachRec := postManifestAttach(t, handler, adminCookie, map[string]any{
+		"slug":  "whoami",
+		"name":  "Whoami",
+		"image": "traefik/whoami:v1.10",
+		"port":  80,
+	})
 	if attachRec.Code != http.StatusCreated {
 		t.Fatalf("attach status = %d, body = %s", attachRec.Code, attachRec.Body.String())
 	}
@@ -725,15 +736,17 @@ func TestAppUpdateRepullsAndPreservesData(t *testing.T) {
 
 	_, _, adminCookie := enrollAdminTOTP(t, handler)
 
-	attachRec := postJSONWithCookie(t, handler, "/api/admin/apps", map[string]any{
-		"name":           "Notes",
-		"subdomain":      "notes",
-		"image":          "ollin/notes:v1",
-		"container_port": 3000,
-		"database":       "postgres",
-		"env":            map[string]string{"NOTES_MODE": "family"},
-		"volumes":        []string{"notes_data:/data"},
-	}, adminCookie)
+	attachRec := postManifestAttach(t, handler, adminCookie, map[string]any{
+		"slug":     "notes",
+		"name":     "Notes",
+		"image":    "ollin/notes:v1",
+		"port":     3000,
+		"database": "postgres",
+		"volumes":  []string{"notes_data:/data"},
+		"env": map[string]any{
+			"NOTES_MODE": map[string]any{"default": "family"},
+		},
+	})
 	if attachRec.Code != http.StatusCreated {
 		t.Fatalf("attach status = %d, body = %s", attachRec.Code, attachRec.Body.String())
 	}
@@ -822,13 +835,16 @@ func TestAppUpdateEnvConfig(t *testing.T) {
 	_, _, adminCookie := enrollAdminTOTP(t, handler)
 	memberCookie := createAndLoginMember(t, handler, pool, adminCookie, "alice", "member-pass-1234")
 
-	attachRec := postJSONWithCookie(t, handler, "/api/admin/apps", map[string]any{
-		"name":           "Whoami",
-		"subdomain":      "whoami",
-		"image":          "traefik/whoami:v1.10",
-		"container_port": 80,
-		"env":            map[string]string{"FOO": "old", "REMOVE_ME": "gone"},
-	}, adminCookie)
+	attachRec := postManifestAttach(t, handler, adminCookie, map[string]any{
+		"slug":  "whoami",
+		"name":  "Whoami",
+		"image": "traefik/whoami:v1.10",
+		"port":  80,
+		"env": map[string]any{
+			"FOO":       map[string]any{"default": "old"},
+			"REMOVE_ME": map[string]any{"default": "gone"},
+		},
+	})
 	if attachRec.Code != http.StatusCreated {
 		t.Fatalf("attach status = %d, body = %s", attachRec.Code, attachRec.Body.String())
 	}
@@ -898,12 +914,12 @@ func TestAppStatusLogsAndManualReconcile(t *testing.T) {
 	_, _, adminCookie := enrollAdminTOTP(t, handler)
 	memberCookie := createAndLoginMember(t, handler, pool, adminCookie, "alice", "member-pass-1234")
 
-	attachRec := postJSONWithCookie(t, handler, "/api/admin/apps", map[string]any{
-		"name":           "Whoami",
-		"subdomain":      "whoami",
-		"image":          "traefik/whoami:v1.10",
-		"container_port": 80,
-	}, adminCookie)
+	attachRec := postManifestAttach(t, handler, adminCookie, map[string]any{
+		"slug":  "whoami",
+		"name":  "Whoami",
+		"image": "traefik/whoami:v1.10",
+		"port":  80,
+	})
 	if attachRec.Code != http.StatusCreated {
 		t.Fatalf("attach status = %d, body = %s", attachRec.Code, attachRec.Body.String())
 	}
@@ -1052,7 +1068,32 @@ func newPreUpdateNotesDocker() *fakeDockerClient {
 
 func attachTestNotesApp(t *testing.T, handler http.Handler, adminCookie *http.Cookie, payload map[string]any) apps.App {
 	t.Helper()
-	attachRec := postJSONWithCookie(t, handler, "/api/admin/apps", payload, adminCookie)
+	sub, _ := payload["subdomain"].(string)
+	if sub == "" {
+		sub = "notes"
+	}
+	name, _ := payload["name"].(string)
+	if name == "" {
+		name = "Notes"
+	}
+	image, _ := payload["image"].(string)
+	if image == "" {
+		image = "ollin/notes:v1"
+	}
+	port := 3000
+	if p, ok := payload["container_port"].(int); ok && p > 0 {
+		port = p
+	}
+	manifest := map[string]any{
+		"slug":  sub,
+		"name":  name,
+		"image": image,
+		"port":  port,
+	}
+	if hc, ok := payload["healthcheck"].(string); ok && hc != "" {
+		manifest["healthcheck"] = hc
+	}
+	attachRec := postManifestAttach(t, handler, adminCookie, manifest)
 	if attachRec.Code != http.StatusCreated {
 		t.Fatalf("attach status = %d, body = %s", attachRec.Code, attachRec.Body.String())
 	}
@@ -1357,12 +1398,12 @@ func TestAppStartRecreatesMissingContainer(t *testing.T) {
 	handler, pool, _ := setupTestAppsServer(t, docker, caddy)
 
 	_, _, adminCookie := enrollAdminTOTP(t, handler)
-	attachRec := postJSONWithCookie(t, handler, "/api/admin/apps", map[string]any{
-		"name":           "Whoami",
-		"subdomain":      "whoami",
-		"image":          "traefik/whoami:v1.10",
-		"container_port": 80,
-	}, adminCookie)
+	attachRec := postManifestAttach(t, handler, adminCookie, map[string]any{
+		"slug":  "whoami",
+		"name":  "Whoami",
+		"image": "traefik/whoami:v1.10",
+		"port":  80,
+	})
 	if attachRec.Code != http.StatusCreated {
 		t.Fatalf("attach status = %d, body = %s", attachRec.Code, attachRec.Body.String())
 	}

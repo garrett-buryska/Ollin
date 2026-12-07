@@ -42,12 +42,20 @@ func TestInternalAppAPI_TokenInjectionAndMembers(t *testing.T) {
 	}
 
 	// Attach an App and verify OLLIN_CORE_URL + OLLIN_APP_TOKEN injection and hash persistence.
+	notesManifestURL := serveManifestURL(t, `{
+		"slug": "notes",
+		"name": "Notes",
+		"version": "0.1.0",
+		"image": "ghcr.io/garrett-buryska/ollin-notes:latest",
+		"port": 3000,
+		"env": {
+			"OLLIN_APP_TOKEN": { "default": "spoofed" }
+		}
+	}`)
 	attachPayload, _ := json.Marshal(map[string]any{
-		"name":           "Notes",
-		"subdomain":      "notes",
-		"image":          "ghcr.io/garrett-buryska/ollin-notes:latest",
-		"container_port": 3000,
-		"env":            map[string]string{"OLLIN_APP_TOKEN": "spoofed"},
+		"source_type":  "manifest",
+		"manifest_url": notesManifestURL,
+		"env":          map[string]string{"OLLIN_APP_TOKEN": "spoofed"},
 	})
 	attachReq := httptest.NewRequest(http.MethodPost, "/api/admin/apps", bytes.NewReader(attachPayload))
 	attachReq.Header.Set("Content-Type", "application/json")

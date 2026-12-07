@@ -146,15 +146,15 @@ func TestLauncherAppsIconURL(t *testing.T) {
 		t.Fatalf("attach manifest app status = %d, body = %s", manifestRec.Code, manifestRec.Body.String())
 	}
 
-	// Attach raw OCI App (no icon)
-	ociRec := postJSONWithCookie(t, handler, "/api/admin/apps", map[string]any{
-		"name":           "Whoami",
-		"subdomain":      "whoami",
-		"image":          "traefik/whoami:latest",
-		"container_port": 80,
-	}, adminCookie)
-	if ociRec.Code != http.StatusCreated {
-		t.Fatalf("attach oci app status = %d, body = %s", ociRec.Code, ociRec.Body.String())
+	// Attach manifest App without icon
+	whoamiRec := postManifestAttach(t, handler, adminCookie, map[string]any{
+		"slug":  "whoami",
+		"name":  "Whoami",
+		"image": "traefik/whoami:latest",
+		"port":  80,
+	})
+	if whoamiRec.Code != http.StatusCreated {
+		t.Fatalf("attach manifest app status = %d, body = %s", whoamiRec.Code, whoamiRec.Body.String())
 	}
 
 	req := httptest.NewRequest(http.MethodGet, "/api/apps", nil)
@@ -236,21 +236,21 @@ func TestAppsInjectLauncherDefaultsAndToggle(t *testing.T) {
 		t.Fatalf("manifest CaddyRoute.InjectLauncher = true, want false")
 	}
 
-	// Raw OCI App defaults inject_launcher to true.
-	ociRec := postJSONWithCookie(t, handler, "/api/admin/apps", map[string]any{
-		"name":           "Whoami",
-		"subdomain":      "whoami",
-		"image":          "traefik/whoami:latest",
-		"container_port": 80,
-	}, adminCookie)
-	if ociRec.Code != http.StatusCreated {
-		t.Fatalf("attach oci app status = %d, body = %s", ociRec.Code, ociRec.Body.String())
+	// Manifest App defaults inject_launcher to true when omitted.
+	whoamiRec := postManifestAttach(t, handler, adminCookie, map[string]any{
+		"slug":  "whoami",
+		"name":  "Whoami",
+		"image": "traefik/whoami:latest",
+		"port":  80,
+	})
+	if whoamiRec.Code != http.StatusCreated {
+		t.Fatalf("attach manifest app status = %d, body = %s", whoamiRec.Code, whoamiRec.Body.String())
 	}
 	var ociResp struct {
 		App apps.App `json:"app"`
 	}
-	if err := json.Unmarshal(ociRec.Body.Bytes(), &ociResp); err != nil {
-		t.Fatalf("decode oci app: %v", err)
+	if err := json.Unmarshal(whoamiRec.Body.Bytes(), &ociResp); err != nil {
+		t.Fatalf("decode manifest app: %v", err)
 	}
 	if !ociResp.App.InjectLauncher {
 		t.Fatalf("raw OCI App InjectLauncher = false, want true")
@@ -373,20 +373,20 @@ func TestAppsHTMLInjectionProxy(t *testing.T) {
 	handler, pool, _ := setupTestAppsServer(t, docker, caddy)
 	_, _, adminCookie := enrollAdminTOTP(t, handler)
 
-	ociRec := postJSONWithCookie(t, handler, "/api/admin/apps", map[string]any{
-		"name":           "Whoami",
-		"subdomain":      "whoami",
-		"image":          "traefik/whoami:latest",
-		"container_port": 80,
-	}, adminCookie)
-	if ociRec.Code != http.StatusCreated {
-		t.Fatalf("attach oci app status = %d, body = %s", ociRec.Code, ociRec.Body.String())
+	whoamiRec := postManifestAttach(t, handler, adminCookie, map[string]any{
+		"slug":  "whoami",
+		"name":  "Whoami",
+		"image": "traefik/whoami:latest",
+		"port":  80,
+	})
+	if whoamiRec.Code != http.StatusCreated {
+		t.Fatalf("attach manifest app status = %d, body = %s", whoamiRec.Code, whoamiRec.Body.String())
 	}
 	var ociResp struct {
 		App apps.App `json:"app"`
 	}
-	if err := json.Unmarshal(ociRec.Body.Bytes(), &ociResp); err != nil {
-		t.Fatalf("decode oci app: %v", err)
+	if err := json.Unmarshal(whoamiRec.Body.Bytes(), &ociResp); err != nil {
+		t.Fatalf("decode manifest app: %v", err)
 	}
 
 	if _, err := pool.Exec(context.Background(), `UPDATE installed_apps SET host_port = $1 WHERE id = $2`, upstreamPort, ociResp.App.ID); err != nil {
