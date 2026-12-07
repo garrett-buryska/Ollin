@@ -13,54 +13,77 @@ import (
 	"github.com/garrett-buryska/ollin/internal/apps"
 )
 
-func TestRawOCIAttachWithIconPathOrURL(t *testing.T) {
+func TestManifestAttachAndIconPathOrURL(t *testing.T) {
 	docker := &fakeDockerClient{}
 	caddy := &fakeCaddyClient{}
 	handler, _, _ := setupTestAppsServer(t, docker, caddy)
 
 	_, _, adminCookie := enrollAdminTOTP(t, handler)
 
-	// Invalid icon values must be rejected with 400.
+	relManifestURL := serveManifestURL(t, `{
+		"slug": "relapp",
+		"name": "RelApp",
+		"version": "0.1.0",
+		"image": "traefik/whoami:latest",
+		"port": 80,
+		"icon": "/assets/logo.png"
+	}`)
+	relRec := postJSONWithCookie(t, handler, "/api/admin/apps", map[string]any{
+		"source_type":  "manifest",
+		"manifest_url": relManifestURL,
+	}, adminCookie)
+	if relRec.Code != http.StatusCreated {
+		t.Fatalf("attach relapp status = %d, body = %s", relRec.Code, relRec.Body.String())
+	}
+
+	urlManifestURL := serveManifestURL(t, `{
+		"slug": "urlapp",
+		"name": "UrlApp",
+		"version": "0.1.0",
+		"image": "traefik/whoami:latest",
+		"port": 80
+	}`)
+	urlRec := postJSONWithCookie(t, handler, "/api/admin/apps", map[string]any{
+		"source_type":  "manifest",
+		"manifest_url": urlManifestURL,
+	}, adminCookie)
+	if urlRec.Code != http.StatusCreated {
+		t.Fatalf("attach urlapp status = %d, body = %s", urlRec.Code, urlRec.Body.String())
+	}
+	var urlAttach struct {
+		App apps.App `json:"app"`
+	}
+	if err := json.Unmarshal(urlRec.Body.Bytes(), &urlAttach); err != nil {
+		t.Fatalf("decode urlapp: %v", err)
+	}
+
+	// Invalid icon values on PUT /api/admin/apps/{id}/icon must be rejected with 400.
 	for _, badIcon := range []string{
 		"javascript:alert(1)",
 		"//evil.example.com/icon.png",
 		"/../secret.png",
 		"ftp://example.com/icon.png",
 	} {
-		rec := postJSONWithCookie(t, handler, "/api/admin/apps", map[string]any{
-			"name":           "Bad",
-			"subdomain":      "badapp",
-			"image":          "traefik/whoami:latest",
-			"container_port": 80,
-			"icon":           badIcon,
-		}, adminCookie)
+		putBody, _ := json.Marshal(map[string]string{"icon": badIcon})
+		req := httptest.NewRequest(http.MethodPut, "/api/admin/apps/"+urlAttach.App.ID+"/icon", bytes.NewReader(putBody))
+		req.Header.Set("Content-Type", "application/json")
+		req.AddCookie(adminCookie)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
 		if rec.Code != http.StatusBadRequest {
 			t.Fatalf("icon %q: status = %d, want 400 (body=%s)", badIcon, rec.Code, rec.Body.String())
 		}
 	}
 
-	// Relative path icon.
-	relRec := postJSONWithCookie(t, handler, "/api/admin/apps", map[string]any{
-		"name":           "RelApp",
-		"subdomain":      "relapp",
-		"image":          "traefik/whoami:latest",
-		"container_port": 80,
-		"icon":           "/assets/logo.png",
-	}, adminCookie)
-	if relRec.Code != http.StatusCreated {
-		t.Fatalf("attach relapp status = %d, body = %s", relRec.Code, relRec.Body.String())
-	}
-
-	// Full HTTPS URL icon.
-	urlRec := postJSONWithCookie(t, handler, "/api/admin/apps", map[string]any{
-		"name":           "UrlApp",
-		"subdomain":      "urlapp",
-		"image":          "traefik/whoami:latest",
-		"container_port": 80,
-		"icon":           "https://cdn.example.com/icon.webp",
-	}, adminCookie)
-	if urlRec.Code != http.StatusCreated {
-		t.Fatalf("attach urlapp status = %d, body = %s", urlRec.Code, urlRec.Body.String())
+	// Full HTTPS URL icon via PUT /api/admin/apps/{id}/icon.
+	putBody, _ := json.Marshal(map[string]string{"icon": "https://cdn.example.com/icon.webp"})
+	putReq := httptest.NewRequest(http.MethodPut, "/api/admin/apps/"+urlAttach.App.ID+"/icon", bytes.NewReader(putBody))
+	putReq.Header.Set("Content-Type", "application/json")
+	putReq.AddCookie(adminCookie)
+	putRec := httptest.NewRecorder()
+	handler.ServeHTTP(putRec, putReq)
+	if putRec.Code != http.StatusOK {
+		t.Fatalf("update urlapp icon status = %d, body = %s", putRec.Code, putRec.Body.String())
 	}
 
 	req := httptest.NewRequest(http.MethodGet, "/api/apps", nil)
@@ -123,20 +146,20 @@ func TestRawOCIIconUploadServingAndClear(t *testing.T) {
 
 	_, _, adminCookie := enrollAdminTOTP(t, handler)
 
-	// Attach a raw OCI App without an icon.
-	ociRec := postJSONWithCookie(t, handler, "/api/admin/apps", map[string]any{
-		"name":           "Whoami",
-		"subdomain":      "whoami",
-		"image":          "traefik/whoami:latest",
-		"container_port": 80,
-	}, adminCookie)
-	if ociRec.Code != http.StatusCreated {
-		t.Fatalf("attach oci app status = %d, body = %s", ociRec.Code, ociRec.Body.String())
+	// Attach a Manifest App without an icon.
+	whoamiRec := postManifestAttach(t, handler, adminCookie, map[string]any{
+		"slug":  "whoami",
+		"name":  "Whoami",
+		"image": "traefik/whoami:latest",
+		"port":  80,
+	})
+	if whoamiRec.Code != http.StatusCreated {
+		t.Fatalf("attach manifest app status = %d, body = %s", whoamiRec.Code, whoamiRec.Body.String())
 	}
 	var attachResp struct {
 		App apps.App `json:"app"`
 	}
-	if err := json.Unmarshal(ociRec.Body.Bytes(), &attachResp); err != nil {
+	if err := json.Unmarshal(whoamiRec.Body.Bytes(), &attachResp); err != nil {
 		t.Fatalf("decode attach resp: %v", err)
 	}
 	appID := attachResp.App.ID

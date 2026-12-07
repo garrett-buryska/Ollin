@@ -13,37 +13,23 @@ import (
 // AuthFunc authorizes the caller for an App endpoint.
 type AuthFunc func(w http.ResponseWriter, r *http.Request) bool
 
-// AdminAttachHandler handles POST /api/admin/apps for both raw OCI images and Manifest/Catalog installs.
+// AdminAttachHandler handles POST /api/admin/apps for Manifest/Catalog installs.
 func (m *Manager) AdminAttachHandler(requireAdmin AuthFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if !requireAdmin(w, r) {
 			return
 		}
-		var in struct {
-			AttachRawOCIInput
-			ManifestURL string          `json:"manifest_url"`
-			SourceType  SourceType      `json:"source_type"`
-		}
+		var in AttachManifestInput
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&in); err != nil {
 			writeJSONError(w, http.StatusBadRequest, "invalid JSON body")
 			return
 		}
-
-		var (
-			app App
-			err error
-		)
-		if strings.TrimSpace(in.ManifestURL) != "" {
-			app, err = m.AttachFromManifest(r.Context(), AttachManifestInput{
-				ManifestURL:    in.ManifestURL,
-				SourceType:     in.SourceType,
-				Subdomain:      in.Subdomain,
-				InjectLauncher: in.InjectLauncher,
-				Env:            in.Env,
-			})
-		} else {
-			app, err = m.AttachRawOCI(r.Context(), in.AttachRawOCIInput)
+		if strings.TrimSpace(in.ManifestURL) == "" {
+			writeJSONError(w, http.StatusBadRequest, "manifest_url is required")
+			return
 		}
+
+		app, err := m.AttachFromManifest(r.Context(), in)
 		if err != nil {
 			writeAppError(w, err, "failed to attach app")
 			return

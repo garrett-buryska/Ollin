@@ -105,17 +105,6 @@ type AppsAdminProps = {
 export function AppsAdmin({ onBack }: AppsAdminProps) {
   const [apps, setApps] = useState<AttachedApp[]>([]);
   const [loading, setLoading] = useState(true);
-  const [name, setName] = useState("");
-  const [subdomain, setSubdomain] = useState("");
-  const [image, setImage] = useState("");
-  const [containerPort, setContainerPort] = useState("80");
-  const [iconInput, setIconInput] = useState("");
-  const [iconFile, setIconFile] = useState<File | null>(null);
-  const [iconFileKey, setIconFileKey] = useState(0);
-  const [envText, setEnvText] = useState("");
-  const [volumesText, setVolumesText] = useState("");
-  const [provisionPostgres, setProvisionPostgres] = useState(false);
-  const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [updatingAll, setUpdatingAll] = useState(false);
   const [updateSummary, setUpdateSummary] = useState<UpdateAllSummary | null>(null);
@@ -251,74 +240,6 @@ export function AppsAdmin({ onBack }: AppsAdminProps) {
       setPreviewError("Unable to reach server");
     } finally {
       setInstallingManifest(false);
-    }
-  }
-
-  async function handleAttach(e: FormEvent<HTMLFormElement>) {
-    e.preventDefault();
-    setError(null);
-    setSubmitting(true);
-
-    const parsedPort = Number.parseInt(containerPort, 10);
-    const env = parseEnvText(envText);
-    const volumes = volumesText
-      .split("\n")
-      .map((line) => line.trim())
-      .filter(Boolean);
-
-    try {
-      const res = await fetch("/api/admin/apps", {
-        method: "POST",
-        credentials: "same-origin",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          name: name.trim(),
-          subdomain: subdomain.trim(),
-          image: image.trim(),
-          container_port: parsedPort,
-          ...(provisionPostgres ? { database: "postgres" } : {}),
-          ...(iconInput.trim() && !iconFile ? { icon: iconInput.trim() } : {}),
-          env,
-          volumes,
-        }),
-      });
-      const body = (await res.json().catch(() => ({}))) as { app?: AttachedApp; error?: string };
-      if (!res.ok || !body.app) {
-        setError(body.error ?? "Failed to attach App");
-        return;
-      }
-      let attached = body.app;
-      if (iconFile) {
-        const iconRes = await fetch(`/api/admin/apps/${encodeURIComponent(attached.id)}/icon`, {
-          method: "PUT",
-          credentials: "same-origin",
-          body: buildIconFormData(iconFile),
-        });
-        const iconBody = (await iconRes.json().catch(() => ({}))) as {
-          app?: AttachedApp;
-          error?: string;
-        };
-        if (iconRes.ok && iconBody.app) {
-          attached = iconBody.app;
-        } else {
-          setError(iconBody.error ?? "App attached, but failed to upload custom icon");
-        }
-      }
-      setApps((prev) => [...prev, attached]);
-      setName("");
-      setSubdomain("");
-      setImage("");
-      setContainerPort("80");
-      setIconInput("");
-      setIconFile(null);
-      setIconFileKey((k) => k + 1);
-      setEnvText("");
-      setVolumesText("");
-      setProvisionPostgres(false);
-    } catch {
-      setError("Unable to reach server");
-    } finally {
-      setSubmitting(false);
     }
   }
 
@@ -745,157 +666,6 @@ export function AppsAdmin({ onBack }: AppsAdminProps) {
       </section>
 
       <section className="rounded-2xl border border-stone-200 bg-white p-6 shadow-sm">
-        <h2 className="text-lg font-medium text-stone-900">Attach Raw OCI App</h2>
-        <form onSubmit={handleAttach} className="mt-4 grid gap-4 sm:grid-cols-2">
-          <div>
-            <label htmlFor="app-name" className="block text-sm font-medium text-stone-700">
-              App Name
-            </label>
-            <input
-              id="app-name"
-              type="text"
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              placeholder="Whoami"
-              className="mt-1 block w-full rounded-lg border border-stone-300 px-3 py-2 text-sm text-stone-900 focus:border-stone-900 focus:outline-none"
-            />
-          </div>
-
-          <div>
-            <label htmlFor="app-subdomain" className="block text-sm font-medium text-stone-700">
-              Subdomain
-            </label>
-            <input
-              id="app-subdomain"
-              type="text"
-              required
-              value={subdomain}
-              onChange={(e) => setSubdomain(e.target.value)}
-              placeholder="whoami"
-              className="mt-1 block w-full rounded-lg border border-stone-300 px-3 py-2 text-sm text-stone-900 focus:border-stone-900 focus:outline-none"
-            />
-          </div>
-
-          <div>
-            <label htmlFor="app-image" className="block text-sm font-medium text-stone-700">
-              OCI Image
-            </label>
-            <input
-              id="app-image"
-              type="text"
-              required
-              value={image}
-              onChange={(e) => setImage(e.target.value)}
-              placeholder="traefik/whoami:latest"
-              className="mt-1 block w-full rounded-lg border border-stone-300 px-3 py-2 text-sm text-stone-900 focus:border-stone-900 focus:outline-none"
-            />
-          </div>
-
-          <div>
-            <label htmlFor="app-port" className="block text-sm font-medium text-stone-700">
-              Container Port
-            </label>
-            <input
-              id="app-port"
-              type="number"
-              min={1}
-              max={65535}
-              required
-              value={containerPort}
-              onChange={(e) => setContainerPort(e.target.value)}
-              className="mt-1 block w-full rounded-lg border border-stone-300 px-3 py-2 text-sm text-stone-900 focus:border-stone-900 focus:outline-none"
-            />
-          </div>
-
-          <div>
-            <label htmlFor="app-icon" className="block text-sm font-medium text-stone-700">
-              Icon Path or URL (optional)
-            </label>
-            <input
-              id="app-icon"
-              type="text"
-              value={iconInput}
-              onChange={(e) => setIconInput(e.target.value)}
-              placeholder="/icon.svg or https://..."
-              className="mt-1 block w-full rounded-lg border border-stone-300 px-3 py-2 text-sm text-stone-900 focus:border-stone-900 focus:outline-none"
-            />
-          </div>
-
-          <div>
-            <label htmlFor="app-icon-file" className="block text-sm font-medium text-stone-700">
-              Upload Custom Icon (optional, PNG/SVG/WebP)
-            </label>
-            <input
-              key={iconFileKey}
-              id="app-icon-file"
-              type="file"
-              accept=".png,.svg,.webp,image/png,image/svg+xml,image/webp"
-              onChange={(e) => setIconFile(e.target.files?.[0] ?? null)}
-              className="mt-1 block w-full rounded-lg border border-stone-300 px-3 py-1.5 text-sm text-stone-700 file:mr-3 file:rounded-md file:border-0 file:bg-stone-100 file:px-2.5 file:py-1 file:text-xs file:font-medium file:text-stone-800"
-            />
-          </div>
-
-          <div>
-            <label htmlFor="app-env" className="block text-sm font-medium text-stone-700">
-              Environment Variables (optional, KEY=VALUE per line)
-            </label>
-            <textarea
-              id="app-env"
-              rows={3}
-              value={envText}
-              onChange={(e) => setEnvText(e.target.value)}
-              placeholder="KEY=value"
-              className="mt-1 block w-full rounded-lg border border-stone-300 px-3 py-2 font-mono text-xs text-stone-900 focus:border-stone-900 focus:outline-none"
-            />
-          </div>
-
-          <div>
-            <label htmlFor="app-volumes" className="block text-sm font-medium text-stone-700">
-              Volumes (optional, host:container per line)
-            </label>
-            <textarea
-              id="app-volumes"
-              rows={3}
-              value={volumesText}
-              onChange={(e) => setVolumesText(e.target.value)}
-              placeholder="/var/lib/app:/data"
-              className="mt-1 block w-full rounded-lg border border-stone-300 px-3 py-2 font-mono text-xs text-stone-900 focus:border-stone-900 focus:outline-none"
-            />
-          </div>
-
-          <div className="sm:col-span-2">
-            <label className="inline-flex items-center gap-2 text-sm font-medium text-stone-700">
-              <input
-                type="checkbox"
-                checked={provisionPostgres}
-                onChange={(e) => setProvisionPostgres(e.target.checked)}
-                className="h-4 w-4 rounded border-stone-300 text-stone-900 focus:ring-stone-900"
-              />
-              Provision isolated PostgreSQL database
-            </label>
-          </div>
-
-          {error && (
-            <div className="sm:col-span-2">
-              <p role="alert" className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">
-                {error}
-              </p>
-            </div>
-          )}
-
-          <div className="sm:col-span-2">
-            <button
-              type="submit"
-              disabled={submitting}
-              className="rounded-lg bg-stone-900 px-4 py-2 text-sm font-medium text-white hover:bg-stone-800 disabled:opacity-50"
-            >
-              {submitting ? "Attaching…" : "Attach App"}
-            </button>
-          </div>
-        </form>
-      </section>
-
-      <section className="rounded-2xl border border-stone-200 bg-white p-6 shadow-sm">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <h2 className="text-lg font-medium text-stone-900">Installed Apps</h2>
           <div className="flex flex-wrap items-center gap-2">
@@ -919,6 +689,11 @@ export function AppsAdmin({ onBack }: AppsAdminProps) {
         </div>
         {notice && (
           <p className="mt-3 rounded-lg bg-emerald-50 px-3 py-2 text-sm text-emerald-800">{notice}</p>
+        )}
+        {error && (
+          <p role="alert" className="mt-3 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">
+            {error}
+          </p>
         )}
         {updateSummary && (
           <div className="mt-3 rounded-lg border border-stone-200 bg-stone-50 p-3 text-sm">
@@ -1043,17 +818,15 @@ export function AppsAdmin({ onBack }: AppsAdminProps) {
                     >
                       Env
                     </button>
-                    {app.source_type === "oci" && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          editingIconAppId === app.id ? setEditingIconAppId(null) : openIconEditor(app)
-                        }
-                        className="rounded-lg border border-stone-300 px-3 py-1.5 text-sm font-medium text-stone-700 hover:bg-stone-100"
-                      >
-                        Icon
-                      </button>
-                    )}
+                    <button
+                      type="button"
+                      onClick={() =>
+                        editingIconAppId === app.id ? setEditingIconAppId(null) : openIconEditor(app)
+                      }
+                      className="rounded-lg border border-stone-300 px-3 py-1.5 text-sm font-medium text-stone-700 hover:bg-stone-100"
+                    >
+                      Icon
+                    </button>
                     <button
                       type="button"
                       onClick={() =>
