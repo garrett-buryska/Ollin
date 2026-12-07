@@ -8,7 +8,7 @@ Implement the work described by the user in the spec or tickets.
 
 If the user passes a ticket reference, fetch it (and its spec, if any) from the issue tracker and state its title before starting. If the reference is ambiguous, ask.
 
-If you are on `main`, create a feature branch for the ticket before making changes.
+Before making changes, run `git fetch origin` and create a feature branch from `origin/main` for the ticket (unless you are already working on a dedicated feature branch for that ticket).
 
 Call the Skill tool with "tdd" where possible, at pre-agreed seams.
 
